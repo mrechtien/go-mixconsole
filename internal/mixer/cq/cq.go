@@ -101,14 +101,14 @@ func (m *Mixer) SetMuted(ctx context.Context, target mixer.Target, muted bool) e
 		value = 1
 	}
 	m.log.Debug("set mute", "kind", target.Kind, "target", target.Number, "muted", muted)
-	return m.sender.Send(ctx, nrpn.Message(midiChannel, msb, target.Number, 0, value))
+	return m.send(ctx, nrpn.Message(midiChannel, msb, target.Number, 0, value))
 }
 
 // SetTapTempo sends the soft key event that drives the CQ tap tempo. The CQ
 // calculates the tempo itself, so tempo is not used here.
 func (m *Mixer) SetTapTempo(ctx context.Context, _ uint8, _ time.Duration) error {
 	m.log.Debug("send tap tempo soft key")
-	return m.sender.Send(ctx, softKeyDownMessage())
+	return m.send(ctx, softKeyDownMessage())
 }
 
 // OnUpdate registers the receiver of mute state updates.
@@ -138,7 +138,7 @@ func (m *Mixer) QueryState(ctx context.Context, targets []mixer.Target) error {
 		return nil
 	}
 	m.log.Debug("query state", "targets", len(payload)/9)
-	return m.sender.Send(ctx, payload)
+	return m.send(ctx, payload)
 }
 
 // Probe opens the MIDI/TCP connection, which the mixer then keeps using.
@@ -153,7 +153,14 @@ func (m *Mixer) Probe(ctx context.Context) error {
 func (m *Mixer) Close() error { return m.sender.Close() }
 
 // receive parses MIDI data sent by the CQ.
+// send writes payload and traces it at debug level.
+func (m *Mixer) send(ctx context.Context, payload []byte) error {
+	m.log.Debug("midi out", "bytes", fmt.Sprintf("% X", payload))
+	return m.sender.Send(ctx, payload)
+}
+
 func (m *Mixer) receive(data []byte) {
+	m.log.Debug("midi in", "bytes", fmt.Sprintf("% X", data))
 	m.rx.Lock()
 	defer m.rx.Unlock()
 	m.parser.Feed(data, func(msg midi.Message) {

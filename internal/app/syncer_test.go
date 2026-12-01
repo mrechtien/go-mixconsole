@@ -136,9 +136,58 @@ func TestDispatcherToggleFollowsMixerState(t *testing.T) {
 	if panel.sets[led] {
 		t.Fatal("led must be off after unmute")
 	}
-	// The state is read back after the command.
-	if mix.queryCount() != 1 || len(mix.queries[0]) != 1 || mix.queries[0][0] != target {
-		t.Fatalf("queries = %+v, want read-back of %+v", mix.queries, target)
+}
+
+// lastQuery returns the most recent query.
+func (f *fakeStateMixer) lastQuery() []mixer.Target {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.queries[len(f.queries)-1]
+}
+
+func TestDispatcherIgnoresStaleStateAfterCommand(t *testing.T) {
+	led := uint8(26)
+	cfg := config.Config{
+		Input: config.Input{Type: "gpio"},
+		Bindings: []config.Binding{{
+			Action: config.ActionMuteChannel, Control: 17, Target: 0x51, OnValue: 1, Mode: config.ModeToggle, LED: &led,
+		}},
+	}
+	mix := newFakeStateMixer()
+	panel := &fakePanel{}
+	d, err := NewDispatcher(cfg, mix, panel, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.settleTime = 50 * time.Millisecond
+	target := mixer.Target{Kind: mixer.KindMuteChannel, Number: 0x51}
+	press := input.Event{Key: input.Key{Control: 17}, Value: 1}
+
+	d.Apply(mixer.Update{Target: target, Muted: false})
+	d.Handle(context.Background(), press) // mute
+
+	// The mixer answers a query with the state from before the command.
+	d.Apply(mixer.Update{Target: target, Muted: false})
+	if !panel.sets[led] {
+		t.Fatal("stale state report switched the LED off")
+	}
+
+	// The next press unmutes instead of re-sending "mute".
+	d.Handle(context.Background(), press)
+	if len(mix.mutes) != 2 || !mix.mutes[0].muted || mix.mutes[1].muted {
+		t.Fatalf("mutes = %+v, want [mute, unmute]", mix.mutes)
+	}
+
+	// At the end of the window the target is read back, and reports are
+	// accepted again.
+	waitQuery(t, mix)
+	if got := mix.lastQuery(); len(got) != 1 || got[0] != target {
+		t.Fatalf("query = %+v, want read-back of %+v", got, target)
+	}
+	time.Sleep(60 * time.Millisecond) // past the second press' window
+	d.Apply(mixer.Update{Target: target, Muted: true})
+	if !panel.sets[led] {
+		t.Fatal("state report after the settle window was ignored")
 	}
 }
 
@@ -314,13 +363,21 @@ func TestDispatcherTapReadsBackTempo(t *testing.T) {
 	if mix.queryCount() != 0 {
 		t.Fatalf("first tap has no tempo yet, queries = %+v", mix.queries)
 	}
+	d.settleTime = 10 * time.Millisecond
 	d.Handle(context.Background(), input.Event{Key: input.Key{Control: 17}, Value: 1, At: base.Add(2 * time.Second)})
 	want := mixer.Target{Kind: mixer.KindTapDelay, Number: 2}
-	if mix.queryCount() != 1 || mix.queries[0][0] != want {
-		t.Fatalf("queries = %+v, want read-back of %+v", mix.queries, want)
-	}
 	if got := d.blinkers[input.Key{Control: 17}].Interval(); got != 2*time.Second {
 		t.Fatalf("blinker interval = %s, want 2s", got)
+	}
+	// The old tempo reported right after the tap is ignored.
+	d.Apply(mixer.Update{Target: want, Tempo: 500 * time.Millisecond})
+	if got := d.blinkers[input.Key{Control: 17}].Interval(); got != 2*time.Second {
+		t.Fatalf("blinker interval = %s after stale report, want 2s", got)
+	}
+	// The tempo is read back after the settle window.
+	waitQuery(t, mix)
+	if got := mix.lastQuery(); len(got) != 1 || got[0] != want {
+		t.Fatalf("query = %+v, want read-back of %+v", got, want)
 	}
 	// The mixer confirms the tempo: no restart, state known.
 	d.Apply(mixer.Update{Target: want, Tempo: 2 * time.Second})

@@ -147,7 +147,7 @@ changed on the console, in the CQ MixPad app or by a scene recall.
 | Start-up | Sends a "get" request for each bound target. LEDs show the CQ's state as soon as the answers arrive. |
 | Every `poll_interval` (default `5s`) | Repeats the requests. This also re-establishes a dropped connection. |
 | Any time | Reads the mute messages the CQ sends by itself when a mute changes. |
-| After each command | Reads the target back, so the LED shows what the CQ actually did. |
+| After each command | The LED follows the command immediately. For 1 s, answers for that target are ignored (the CQ may still report the state from before the command), then the target is read back, so the LED shows what the CQ actually did. |
 
 ```yaml
 output:

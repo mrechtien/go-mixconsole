@@ -20,6 +20,18 @@ import (
 // (which resets its phase) for the same tempo.
 const tempoTolerance = 2 * time.Millisecond
 
+const (
+	// settleTime is how long state reports for a target are ignored after a
+	// local command. Answers to queries sent before the command (a poll) or
+	// right after it may still carry the previous state, because the mixer
+	// can answer before it has applied the command. Without the window such
+	// a stale answer would override the new state, and the next toggle press
+	// would re-send the state the mixer already has.
+	settleTime = time.Second
+	// readBackTimeout bounds the query at the end of the settle window.
+	readBackTimeout = 2 * time.Second
+)
+
 // Dispatcher maps input events to mixer commands and LED updates. It also
 // keeps the state of all bound targets (mutes and delay tempo), which is
 // updated both by local commands and by state reported from the mixer (see
@@ -38,6 +50,10 @@ type Dispatcher struct {
 	blinkers  map[input.Key]*blinker
 	muted     map[mixer.Target]bool
 	tempos    map[mixer.Target]time.Duration
+	// settling holds, per target, the end of the settle window after a
+	// local command; see settleTime.
+	settling   map[mixer.Target]time.Time
+	settleTime time.Duration
 
 	mu sync.Mutex
 }
@@ -57,6 +73,9 @@ func NewDispatcher(cfg config.Config, m mixer.Mixer, panel display.Panel, log *s
 		blinkers:  make(map[input.Key]*blinker),
 		muted:     make(map[mixer.Target]bool),
 		tempos:    make(map[mixer.Target]time.Duration),
+		settling:  make(map[mixer.Target]time.Time),
+
+		settleTime: settleTime,
 	}
 	if reader, ok := m.(mixer.StateReader); ok {
 		d.reader = reader
@@ -130,7 +149,7 @@ func (d *Dispatcher) handleMute(ctx context.Context, binding config.Binding, ev 
 	}
 	d.muted[target] = desired
 	d.setLEDs(target, desired)
-	d.readBack(ctx, target)
+	d.settle(ctx, target)
 }
 
 func (d *Dispatcher) handleTap(ctx context.Context, binding config.Binding, key input.Key, ev input.Event) {
@@ -161,20 +180,28 @@ func (d *Dispatcher) handleTap(ctx context.Context, binding config.Binding, key 
 		target, _ := stateTarget(binding)
 		d.tempos[target] = interval
 		d.startBlinkers(target, interval)
-		d.readBack(ctx, target)
+		d.settle(ctx, target)
 	}
 }
 
-// readBack asks the mixer for the state of target after a command. The mixer
-// answers in order, so this reply arrives after any reply to an earlier poll
-// and settles the state. d.mu must be held.
-func (d *Dispatcher) readBack(ctx context.Context, target mixer.Target) {
+// settle starts the settle window for target after a local command and
+// reads the state back when it ends, so the final mixer state - including a
+// command the mixer did not accept - is reported. d.mu must be held.
+func (d *Dispatcher) settle(ctx context.Context, target mixer.Target) {
 	if d.reader == nil {
 		return
 	}
-	if err := d.reader.QueryState(ctx, []mixer.Target{target}); err != nil {
-		d.log.Debug("failed to read back state", "target", target.Number, "kind", target.Kind, "error", err)
-	}
+	d.settling[target] = time.Now().Add(d.settleTime)
+	time.AfterFunc(d.settleTime, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		queryCtx, cancel := context.WithTimeout(ctx, readBackTimeout)
+		defer cancel()
+		if err := d.reader.QueryState(queryCtx, []mixer.Target{target}); err != nil {
+			d.log.Debug("failed to read back state", "target", target.Number, "kind", target.Kind, "error", err)
+		}
+	})
 }
 
 // Apply updates the local state from a state report of the mixer and updates
@@ -188,6 +215,13 @@ func (d *Dispatcher) Apply(update mixer.Update) {
 		return
 	}
 	target := update.Target
+	if until, ok := d.settling[target]; ok {
+		if time.Now().Before(until) {
+			d.log.Debug("ignoring state report while a command settles", "kind", target.Kind, "target", target.Number, "muted", update.Muted, "tempo", update.Tempo)
+			return
+		}
+		delete(d.settling, target)
+	}
 	switch target.Kind {
 	case mixer.KindMuteGroup, mixer.KindMuteChannel:
 		prev, known := d.muted[target]

@@ -220,6 +220,21 @@ func decode(data []byte, out any) error {
 	return decoder.Decode(out)
 }
 
+// IsBootstrap reports whether the file at path is a bootstrap configuration,
+// recognised by its "profiles" key.
+func IsBootstrap(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("read config %s: %w", path, err)
+	}
+	var keys map[string]any
+	if err := yaml.Unmarshal(data, &keys); err != nil {
+		return false, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	_, ok := keys["profiles"]
+	return ok, nil
+}
+
 // Load reads and validates a runtime configuration.
 func Load(path string) (Config, error) {
 	data, err := os.ReadFile(path)

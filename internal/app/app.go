@@ -138,11 +138,21 @@ func Run(ctx context.Context, opts Options) error {
 // The bootstrap hardware is closed again, and Run initialises input, display
 // and mixer from the selected configuration.
 func loadConfig(ctx context.Context, opts Options, log *slog.Logger) (config.Config, error) {
+	bootstrapPath := opts.BootstrapPath
 	if opts.ConfigPath != "" {
-		return config.Load(opts.ConfigPath)
+		// A bootstrap file given as configuration (e.g. "mixgo
+		// config/bootstrap.yml") starts the profile selection.
+		isBootstrap, err := config.IsBootstrap(opts.ConfigPath)
+		if err != nil {
+			return config.Config{}, err
+		}
+		if !isBootstrap {
+			return config.Load(opts.ConfigPath)
+		}
+		log.Info("configuration is a bootstrap configuration, starting profile selection", "config", opts.ConfigPath)
+		bootstrapPath = opts.ConfigPath
 	}
 
-	bootstrapPath := opts.BootstrapPath
 	if bootstrapPath == "" {
 		bootstrapPath = "config/bootstrap.yml"
 	}

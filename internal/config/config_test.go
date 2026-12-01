@@ -331,3 +331,20 @@ bindings:
 		}
 	}
 }
+
+func TestIsBootstrap(t *testing.T) {
+	boot := writeConfig(t, "input:\n  type: gpio\nprofiles:\n  - control: 17\n    config: a.yml\n")
+	runtime := writeConfig(t, "input:\n  type: gpio\nbindings: []\n")
+	if ok, err := IsBootstrap(boot); err != nil || !ok {
+		t.Fatalf("IsBootstrap(bootstrap) = %v, %v; want true", ok, err)
+	}
+	if ok, err := IsBootstrap(runtime); err != nil || ok {
+		t.Fatalf("IsBootstrap(runtime) = %v, %v; want false", ok, err)
+	}
+	if _, err := IsBootstrap(filepath.Join(t.TempDir(), "missing.yml")); err == nil {
+		t.Fatal("IsBootstrap(missing) succeeded")
+	}
+	if ok, err := IsBootstrap(filepath.Join("..", "..", "config", "bootstrap.yml")); err != nil || !ok {
+		t.Fatalf("IsBootstrap(config/bootstrap.yml) = %v, %v; want true", ok, err)
+	}
+}

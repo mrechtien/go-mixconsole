@@ -65,7 +65,9 @@ mixgo --config <file>          mixgo  (no --config)
   connect to mixer, start listening to controls
 ```
 
-`--config` (or a positional file argument) skips the bootstrap step. The
+`--config` (or a positional file argument) skips the bootstrap step - unless
+the file is itself a bootstrap configuration (it has `profiles`): then
+`mixgo config/bootstrap.yml` starts the profile selection like `--bootstrap`. The
 service script `script/start-mixgo.sh` runs MixGo with `config/bootstrap.yml`;
 extra arguments are passed on, e.g. `script/start-mixgo.sh --log-level debug`.
 

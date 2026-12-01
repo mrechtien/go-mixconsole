@@ -243,3 +243,53 @@ func TestTCPConnectHandler(t *testing.T) {
 		t.Fatalf("connects = %d, want 2 after reconnect", connects)
 	}
 }
+
+func TestTCPConnectReusesConnection(t *testing.T) {
+	addr, received, accepts := startServer(t)
+	sender, err := NewTCP(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+
+	if err := sender.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	if err := sender.Connect(context.Background()); err != nil {
+		t.Fatalf("second Connect() error = %v", err)
+	}
+	if err := sender.Send(context.Background(), []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	expectMessage(t, received, "x")
+	if got := <-accepts; got != 1 {
+		t.Fatalf("connections = %d, want 1", got)
+	}
+	select {
+	case n := <-accepts:
+		t.Fatalf("unexpected connection %d", n)
+	default:
+	}
+}
+
+func TestTCPConnectRefused(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	_ = listener.Close() // nothing listens any more
+
+	sender, err := NewTCP(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	if err := sender.Connect(context.Background()); err == nil {
+		t.Fatal("Connect() succeeded without a server")
+	}
+	_ = sender.Close()
+	if err := sender.Connect(context.Background()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Connect() after Close error = %v, want ErrClosed", err)
+	}
+}

@@ -288,3 +288,46 @@ bindings:
 		}
 	}
 }
+
+func TestLoadNetwork(t *testing.T) {
+	base := `
+input:
+  type: gpio
+output:
+  type: cq
+  address: 192.168.1.10:51325
+network:
+%s
+bindings:
+  - action: mute_group
+    control: 5
+    target: 0
+    on_value: 1
+`
+	cfg, err := Load(writeConfig(t, strings.Replace(base, "%s", `  ssid: "Band: Stage"
+  password: secret123
+  hidden: true
+  interface: wlan0
+  sudo: true
+  timeout: 2m`, 1)))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	want := Network{SSID: "Band: Stage", Password: "secret123", Hidden: true, Interface: "wlan0", Sudo: true, Timeout: Duration(2 * time.Minute)}
+	if cfg.Network == nil || *cfg.Network != want {
+		t.Fatalf("network = %+v, want %+v", cfg.Network, want)
+	}
+
+	for line, wantErr := range map[string]string{
+		"  password: secret123":              "network.ssid",
+		"  ssid: home\n  password: short":    "network.password",
+		"  ssid: home\n  timeout: -1s":       "network.timeout",
+		"  ssid: home\n  pasword: typo1234":  "pasword",
+		"  ssid: " + strings.Repeat("x", 33): "network.ssid",
+	} {
+		_, err := Load(writeConfig(t, strings.Replace(base, "%s", line, 1)))
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%q: error = %v, want %q", line, err, wantErr)
+		}
+	}
+}

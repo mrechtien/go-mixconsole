@@ -125,6 +125,23 @@ func (o Output) StatePollInterval() time.Duration {
 	return time.Duration(*o.PollInterval)
 }
 
+// Network configures the Wi-Fi network the mixer is reached through. When
+// set, MixGo connects to it (using NetworkManager) and waits until the mixer
+// answers before it starts.
+type Network struct {
+	SSID     string `yaml:"ssid"`
+	Password string `yaml:"password,omitempty"` // empty for open networks
+	Hidden   bool   `yaml:"hidden,omitempty"`
+	// Interface is the Wi-Fi device, e.g. wlan0. Empty lets NetworkManager
+	// choose.
+	Interface string `yaml:"interface,omitempty"`
+	// Sudo runs nmcli through "sudo -n" for users without NetworkManager
+	// permissions.
+	Sudo bool `yaml:"sudo,omitempty"`
+	// Timeout limits the wait for network and mixer; zero waits forever.
+	Timeout Duration `yaml:"timeout,omitempty"`
+}
+
 // Display configures the LED display. An empty type disables it.
 type Display struct {
 	Type string `yaml:"type"` // gpio or empty
@@ -145,6 +162,7 @@ type Config struct {
 	Input    Input     `yaml:"input"`
 	Output   Output    `yaml:"output"`
 	Display  Display   `yaml:"display,omitempty"`
+	Network  *Network  `yaml:"network,omitempty"`
 	Bindings []Binding `yaml:"bindings"`
 }
 
@@ -314,6 +332,18 @@ func (c Config) Validate() error {
 	case "", "gpio":
 	default:
 		add("display.type must be \"gpio\" or empty, got %q", c.Display.Type)
+	}
+
+	if n := c.Network; n != nil {
+		if n.SSID == "" || len(n.SSID) > 32 {
+			add("network.ssid must be 1 to 32 bytes long")
+		}
+		if n.Password != "" && (len(n.Password) < 8 || len(n.Password) > 64) {
+			add("network.password must be 8 to 64 characters long (or empty for open networks)")
+		}
+		if n.Timeout < 0 {
+			add("network.timeout must not be negative")
+		}
 	}
 
 	if len(c.Bindings) == 0 {

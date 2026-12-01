@@ -66,7 +66,8 @@ mixgo --config <file>          mixgo  (no --config)
 ```
 
 `--config` (or a positional file argument) skips the bootstrap step. The
-service script `script/start-mixgo.sh` currently always passes `--config`.
+service script `script/start-mixgo.sh` runs MixGo with `config/bootstrap.yml`;
+extra arguments are passed on, e.g. `script/start-mixgo.sh --log-level debug`.
 
 ## Runtime configuration format
 
@@ -83,6 +84,10 @@ output:
   type: cq                   # cq | qu | xr
   address: 192.168.1.50:51325
   # poll_interval: 5s        # re-read the mixer state (default 5s, "off")
+
+network:                     # optional: join this Wi-Fi before starting
+  ssid: MyStageWifi
+  password: my-wifi-password
 
 bindings:
   - action: mute_channel
@@ -108,6 +113,37 @@ bindings:
 | `type` | yes | `cq`, `qu`, `xr` | Allen & Heath CQ, Allen & Heath QU, Behringer X Air. |
 | `address` | yes | `host:port` | CQ and QU: port `51325` (MIDI over TCP). X Air: port `10024` (OSC over UDP). |
 | `poll_interval` | no | Go duration (min. `100ms`) or `off`; default `5s` | How often MixGo re-reads the state of all bound targets. See [Mixer state](#mixer-state). |
+
+### `network`
+
+Optional. When set, MixGo connects the Raspberry Pi to this Wi-Fi network with
+NetworkManager (`nmcli`) and waits until the mixer answers before the controls
+go live. Use it to switch between e.g. the home network and the mixer's own
+Wi-Fi on stage, depending on the profile selected at start-up.
+
+| Key | Required | Values | Notes |
+|-----|----------|--------|-------|
+| `ssid` | yes | network name | Up to 32 bytes. |
+| `password` | no | 8–64 characters | WPA passphrase. Omit for open networks. |
+| `hidden` | no | `true` / `false` (default) | Set for networks that do not broadcast their SSID. |
+| `interface` | no | e.g. `wlan0` | Wi-Fi device; default: chosen by NetworkManager. |
+| `sudo` | no | `true` / `false` (default) | Run `nmcli` as `sudo -n nmcli` if the MixGo user may not change networks (`Not authorized to control networking`). Needs password-less sudo, the default for the Raspberry Pi OS user. Likely needed when MixGo runs as the systemd user service (`resources/mixgo.service`): without a login session NetworkManager often refuses changes. |
+| `timeout` | no | Go duration, e.g. `2m` | Give up and exit with an error after this time (systemd then restarts MixGo). Default: wait until it works. |
+
+What happens at start-up:
+
+1. If the network is not the active one, MixGo runs
+   `nmcli device wifi connect <ssid> password <password>` (reusing the saved
+   connection for the SSID, or creating it).
+2. It checks that the mixer answers: CQ and QU accept the MIDI/TCP
+   connection (which MixGo then keeps), X Air answers an OSC `/info` request.
+3. Until both succeed it retries every 3 s (log: `network not ready,
+   retrying`), then logs `network ready` and starts.
+
+The password is stored in plain text in the configuration file: keep it out
+of version control, and restrict access (`chmod 600 config/<file>.yml`).
+NetworkManager keeps the connection afterwards and may switch back to a
+network with higher autoconnect priority only when this one is lost.
 
 ### `display`
 
@@ -256,8 +292,8 @@ not offered - its LED stays off. Without any usable profile MixGo starts the
    ./bin/mixgo --config config/config-mygig.yml --log-level debug
    ```
    MixGo validates the file first and lists every problem it finds.
-5. Optionally add it as a profile to `bootstrap.yml`, or reference it in
-   `script/start-mixgo.sh`.
+5. Add it as a profile to `bootstrap.yml` (the service starts with the
+   bootstrap selection), or make it the `default` there.
 
 ## Validation messages
 
@@ -271,6 +307,10 @@ not offered - its LED stays off. Without any usable profile MixGo starts the
 | `mixer "qu" does not support mute_channel` | Use an action the mixer supports, see [Actions](#actions). |
 | `output.address: must be host:port` | Include the port, e.g. `192.168.1.50:51325`. |
 | `output.poll_interval must be "off" or at least 100ms` | Use e.g. `5s`, or `off` to disable polling. |
+| `network.password must be 8 to 64 characters long` | WPA passphrases have 8–63 characters (64 hex digits for a raw key). Omit `password` for open networks. |
+| `network not ready, retrying ... No network with SSID` | Wrong SSID, network out of range, or a hidden network without `hidden: true`. |
+| `network not ready, retrying ... Not authorized to control networking` | Set `sudo: true` or allow the user to manage NetworkManager. |
+| `network not ready, retrying ... mixer not reachable` | Wi-Fi is up but the mixer does not answer: check `output.address`, and for CQ/QU that no other client holds the single MIDI/TCP connection. |
 
 ## Files in this directory
 

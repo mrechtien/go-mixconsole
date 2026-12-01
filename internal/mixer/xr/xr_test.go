@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -256,5 +257,57 @@ func TestStateRoundTripOverUDP(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no state update received")
+	}
+}
+
+func TestProbe(t *testing.T) {
+	server, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, from, err := server.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			packet, _ := osc.ParsePacket(string(buf[:n]))
+			if msg, ok := packet.(*osc.Message); ok && msg.Address == "/info" {
+				reply, _ := osc.NewMessage("/info", "V0.04", "XR18-00-00-00", "XR18", "1.17").MarshalBinary()
+				_, _ = server.WriteToUDP(reply, from)
+			}
+		}
+	}()
+
+	m, err := New(server.LocalAddr().String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := m.Probe(ctx); err != nil {
+		t.Fatalf("Probe() error = %v", err)
+	}
+}
+
+func TestProbeTimeout(t *testing.T) {
+	m := newWithSender(&fakeSender{}, nil) // nobody answers
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := m.Probe(ctx); err == nil || !strings.Contains(err.Error(), "/info") {
+		t.Fatalf("Probe() error = %v, want no answer", err)
+	}
+}
+
+func TestInfoReplyIsNoStateUpdate(t *testing.T) {
+	m := newWithSender(&fakeSender{}, nil)
+	called := false
+	m.handler = func(mixer.Update) { called = true }
+	m.receive(osc.NewMessage("/info", "V0.04"))
+	if called {
+		t.Fatal("/info must not be reported as state")
 	}
 }

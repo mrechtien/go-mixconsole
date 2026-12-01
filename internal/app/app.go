@@ -51,6 +51,14 @@ func Run(ctx context.Context, opts Options) error {
 		return err
 	}
 
+	// Join the mixer's network and wait until the mixer answers before the
+	// controls go live.
+	if cfg.Network != nil {
+		if err := awaitNetwork(ctx, *cfg.Network, newConnector(*cfg.Network, log), mix, networkRetryDelay, log); err != nil {
+			return err
+		}
+	}
+
 	panel, err := newPanel(cfg.Display, log)
 	if err != nil {
 		return fmt.Errorf("create display: %w", err)

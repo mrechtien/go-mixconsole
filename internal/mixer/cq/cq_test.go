@@ -193,3 +193,44 @@ func TestStateRoundTripOverTCP(t *testing.T) {
 		t.Fatal("no state update received")
 	}
 }
+
+func TestProbeOpensConnection(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := make(chan struct{}, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		accepted <- struct{}{}
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	addr := listener.Addr().String()
+
+	m, err := New(addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.Probe(context.Background()); err != nil {
+		t.Fatalf("Probe() error = %v", err)
+	}
+	select {
+	case <-accepted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe did not connect")
+	}
+
+	_ = listener.Close()
+	down, err := New(addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer down.Close()
+	if err := down.Probe(context.Background()); err == nil {
+		t.Fatal("Probe() succeeded without a console")
+	}
+}

@@ -30,6 +30,7 @@ const (
 	// scene recall) to every client that sent /xremote within the last 10
 	// seconds.
 	xremoteAddress  = "/xremote"
+	infoAddress     = "/info"
 	xremoteInterval = 8 * time.Second
 )
 
@@ -42,6 +43,7 @@ type Mixer struct {
 
 	mu              sync.Mutex
 	handler         mixer.UpdateFunc
+	probeReply      chan struct{} // signalled on /info replies
 	stopSubscribe   context.CancelFunc
 	subscribeDone   chan struct{}
 	xremoteInterval time.Duration
@@ -50,6 +52,7 @@ type Mixer struct {
 var (
 	_ mixer.Mixer       = (*Mixer)(nil)
 	_ mixer.StateReader = (*Mixer)(nil)
+	_ mixer.Prober      = (*Mixer)(nil)
 )
 
 type oscSender interface {
@@ -78,7 +81,11 @@ func newMixer(log *slog.Logger) *Mixer {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Mixer{log: log.With("component", "mixer/xr"), xremoteInterval: xremoteInterval}
+	return &Mixer{
+		log:             log.With("component", "mixer/xr"),
+		xremoteInterval: xremoteInterval,
+		probeReply:      make(chan struct{}, 1),
+	}
 }
 
 // Name returns the mixer type.
@@ -163,6 +170,24 @@ func (m *Mixer) QueryState(ctx context.Context, targets []mixer.Target) error {
 	return nil
 }
 
+// Probe sends /info and waits for the X Air to answer. UDP has no
+// connection, so only an answer proves that the mixer is reachable.
+func (m *Mixer) Probe(ctx context.Context) error {
+	select { // drop a stale answer
+	case <-m.probeReply:
+	default:
+	}
+	if err := m.sender.Send(ctx, osc.NewMessage(infoAddress)); err != nil {
+		return err
+	}
+	select {
+	case <-m.probeReply:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("no answer to %s: %w", infoAddress, ctx.Err())
+	}
+}
+
 // Close stops the subscription and closes the transport.
 func (m *Mixer) Close() error {
 	m.OnUpdate(nil)
@@ -191,6 +216,13 @@ func (m *Mixer) subscribe(ctx context.Context, done chan<- struct{}) {
 
 // receive handles an OSC message sent by the X Air.
 func (m *Mixer) receive(msg *osc.Message) {
+	if msg.Address == infoAddress {
+		select {
+		case m.probeReply <- struct{}{}:
+		default:
+		}
+		return
+	}
 	update, ok := decodeUpdate(msg)
 	if !ok {
 		return

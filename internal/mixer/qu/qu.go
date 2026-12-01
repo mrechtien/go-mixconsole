@@ -57,6 +57,7 @@ type Mixer struct {
 var (
 	_ mixer.Mixer       = (*Mixer)(nil)
 	_ mixer.StateReader = (*Mixer)(nil)
+	_ mixer.Prober      = (*Mixer)(nil)
 )
 
 // New creates a QU mixer for addr (host:port).
@@ -157,6 +158,14 @@ func (m *Mixer) QueryState(ctx context.Context, targets []mixer.Target) error {
 	}
 	// Cleared after sending: a reconnect during Send sets the flag again.
 	m.needSync.Store(false)
+	return nil
+}
+
+// Probe opens the MIDI/TCP connection, which the mixer then keeps using.
+func (m *Mixer) Probe(ctx context.Context) error {
+	if c, ok := m.sender.(transport.Connector); ok {
+		return c.Connect(ctx)
+	}
 	return nil
 }
 

@@ -15,6 +15,13 @@ output:
   # "off" relies on the start-up query and changes pushed by the CQ.
   poll_interval: 5s
 
+# Optional: join the mixer's Wi-Fi before starting and wait until the mixer
+# answers. Keep real passwords out of version control.
+# network:
+#   ssid: MyStageWifi
+#   password: change-me
+#   timeout: 2m
+
 bindings:
   # Tap delay on FX slot 2. GPIO buttons report a short press (value 1) and a
   # release (value 0); tap_delay reacts to the press only.

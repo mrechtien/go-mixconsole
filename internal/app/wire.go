@@ -14,7 +14,13 @@ import (
 	"github.com/mrechtien/mixgo/internal/mixer/cq"
 	"github.com/mrechtien/mixgo/internal/mixer/qu"
 	"github.com/mrechtien/mixgo/internal/mixer/xr"
+	"github.com/mrechtien/mixgo/internal/network"
+	"github.com/mrechtien/mixgo/internal/network/nmcli"
 )
+
+func newConnector(cfg config.Network, log *slog.Logger) network.Connector {
+	return nmcli.New(cfg.Sudo, log)
+}
 
 func newInput(cfg config.Input, controls []uint8, log *slog.Logger) (input.Source, error) {
 	switch cfg.Type {

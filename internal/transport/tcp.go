@@ -24,6 +24,12 @@ type Sender interface {
 	Close() error
 }
 
+// Connector is implemented by transports with a connection that can be
+// established ahead of the first send.
+type Connector interface {
+	Connect(ctx context.Context) error
+}
+
 // ReceiveFunc handles bytes received from the mixer. The slice is only valid
 // for the duration of the call. Data arrives in arbitrary fragments, so
 // receivers must parse it as a stream. It is called from a reader goroutine,
@@ -99,18 +105,37 @@ func (t *TCP) Send(ctx context.Context, payload []byte) error {
 	return t.sendLocked(ctx, payload)
 }
 
+// Connect opens the connection unless it is already open. The connection is
+// then used by the following sends.
+func (t *TCP) Connect(ctx context.Context) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return ErrClosed
+	}
+	return t.connectLocked(ctx)
+}
+
+func (t *TCP) connectLocked(ctx context.Context) error {
+	if t.conn != nil {
+		return nil
+	}
+	conn, err := t.dialer.DialContext(ctx, "tcp", t.addr)
+	if err != nil {
+		return fmt.Errorf("dial %s: %w", t.addr, err)
+	}
+	t.conn = conn
+	t.readers.Add(1)
+	go t.readLoop(conn)
+	if t.onConnect != nil {
+		t.onConnect()
+	}
+	return nil
+}
+
 func (t *TCP) sendLocked(ctx context.Context, payload []byte) error {
-	if t.conn == nil {
-		conn, err := t.dialer.DialContext(ctx, "tcp", t.addr)
-		if err != nil {
-			return fmt.Errorf("dial %s: %w", t.addr, err)
-		}
-		t.conn = conn
-		t.readers.Add(1)
-		go t.readLoop(conn)
-		if t.onConnect != nil {
-			t.onConnect()
-		}
+	if err := t.connectLocked(ctx); err != nil {
+		return err
 	}
 
 	deadline := time.Now().Add(writeTimeout)

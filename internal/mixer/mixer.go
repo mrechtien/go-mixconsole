@@ -81,6 +81,14 @@ type Mixer interface {
 	Close() error
 }
 
+// Prober is an optional port implemented by mixers that can check that the
+// console is reachable, e.g. to wait for the network at start-up.
+type Prober interface {
+	// Probe returns nil when the console answered. The caller bounds the
+	// wait with ctx.
+	Probe(ctx context.Context) error
+}
+
 // Update reports the state of a target as seen by the mixer. Which field is
 // set depends on Target.Kind.
 type Update struct {

@@ -98,10 +98,31 @@ type Input struct {
 	Channel uint8  `yaml:"channel"` // zero based MIDI channel, 0-15
 }
 
+// DefaultPollInterval is the state polling interval used when
+// output.poll_interval is not set.
+const DefaultPollInterval = 5 * time.Second
+
+// minPollInterval protects the mixer from being flooded with requests.
+const minPollInterval = 100 * time.Millisecond
+
 // Output configures the mixer connection.
 type Output struct {
 	Type    string `yaml:"type"`    // qu, cq or xr
 	Address string `yaml:"address"` // host:port
+	// PollInterval is the interval for re-reading the mixer state of all
+	// bound targets, for mixers that support it. nil selects
+	// DefaultPollInterval, zero ("off") disables periodic polling; the state
+	// is then read once at start-up and updated from changes the mixer sends.
+	PollInterval *Duration `yaml:"poll_interval,omitempty"`
+}
+
+// StatePollInterval returns the effective polling interval. Zero means that
+// periodic polling is disabled.
+func (o Output) StatePollInterval() time.Duration {
+	if o.PollInterval == nil {
+		return DefaultPollInterval
+	}
+	return time.Duration(*o.PollInterval)
 }
 
 // Display configures the LED display. An empty type disables it.
@@ -147,11 +168,17 @@ type Profile struct {
 // Duration is a time.Duration that accepts strings such as "30s" in YAML.
 type Duration time.Duration
 
-// UnmarshalYAML implements yaml.Unmarshaler.
+// UnmarshalYAML implements yaml.Unmarshaler. Besides Go durations it accepts
+// "off" (and "false", "disabled") as zero.
 func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 	var raw string
 	if err := node.Decode(&raw); err != nil {
 		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "off", "false", "disabled":
+		*d = 0
+		return nil
 	}
 	parsed, err := time.ParseDuration(raw)
 	if err != nil {
@@ -278,6 +305,9 @@ func (c Config) Validate() error {
 	}
 	if err := validateAddress(c.Output.Address); err != nil {
 		add("output.address: %v", err)
+	}
+	if poll := c.Output.StatePollInterval(); poll < 0 || (poll > 0 && poll < minPollInterval) {
+		add("output.poll_interval must be \"off\" or at least %s, got %s", minPollInterval, poll)
 	}
 
 	switch c.Display.Type {

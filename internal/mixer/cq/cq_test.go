@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
+	"reflect"
 	"testing"
 	"time"
 
@@ -71,5 +74,122 @@ func TestSetTapTempoAlwaysSendsSoftKey(t *testing.T) {
 	_ = m.SetTapTempo(context.Background(), 2, time.Second)
 	if len(sender.messages) != 2 {
 		t.Fatalf("messages = %d, want 2", len(sender.messages))
+	}
+}
+
+func collectUpdates(m *Mixer) *[]mixer.Update {
+	var updates []mixer.Update
+	m.OnUpdate(func(u mixer.Update) { updates = append(updates, u) })
+	return &updates
+}
+
+func TestReceiveMuteUpdates(t *testing.T) {
+	m := newWithSender(&fakeSender{}, nil)
+	updates := collectUpdates(m)
+
+	// Spec examples: Ip1 mute on, Main LR mute off; then mute group 2 on in
+	// running status form, split across reads.
+	m.receive([]byte{0xB0, 0x63, 0x00, 0xB0, 0x62, 0x00, 0xB0, 0x06, 0x00, 0xB0, 0x26, 0x01})
+	m.receive([]byte{0xB0, 0x63, 0x00, 0xB0, 0x62, 0x44, 0xB0, 0x06, 0x00, 0xB0, 0x26, 0x00})
+	m.receive([]byte{0xB0, 0x63, 0x04, 0x62})
+	m.receive([]byte{0x01, 0x06, 0x00, 0x26, 0x01})
+
+	want := []mixer.Update{
+		{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 0x00}, Muted: true},
+		{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 0x44}, Muted: false},
+		{Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: 0x01}, Muted: true},
+	}
+	if !reflect.DeepEqual(*updates, want) {
+		t.Fatalf("updates = %+v, want %+v", *updates, want)
+	}
+}
+
+func TestReceiveIgnoresOtherParameters(t *testing.T) {
+	m := newWithSender(&fakeSender{}, nil)
+	updates := collectUpdates(m)
+
+	m.receive(nrpn.Message(0, 0x40, 0x00, 0x62, 0x00))    // Ip1 to LR level
+	m.receive(nrpn.Message(0, 0x02, 0x00, 0x00, 0x01))    // DCA1 mute
+	m.receive(nrpn.Message(1, 0x00, 0x00, 0x00, 0x01))    // wrong MIDI channel
+	m.receive(nrpn.Increment(0, 0x00, 0x02, 0x00))        // toggle request
+	m.receive([]byte{0xF0, 0x00, 0x00, 0x1A, 0x50, 0xF7}) // sysex
+	if len(*updates) != 0 {
+		t.Fatalf("updates = %+v, want none", *updates)
+	}
+
+	m.OnUpdate(nil)
+	m.receive(nrpn.Message(0, 0x00, 0x00, 0x00, 0x01)) // must not panic
+}
+
+func TestQueryState(t *testing.T) {
+	sender := &fakeSender{}
+	m := newWithSender(sender, nil)
+
+	err := m.QueryState(context.Background(), []mixer.Target{
+		{Kind: mixer.KindMuteChannel, Number: 0x51},
+		{Kind: mixer.KindTapDelay, Number: 2}, // skipped
+		{Kind: mixer.KindMuteGroup, Number: 0},
+	})
+	if err != nil {
+		t.Fatalf("QueryState() error = %v", err)
+	}
+	want := append(nrpn.Get(0, 0x00, 0x51), nrpn.Get(0, 0x04, 0x00)...)
+	if len(sender.messages) != 1 || !bytes.Equal(sender.messages[0], want) {
+		t.Fatalf("messages = % X, want one write % X", sender.messages, want)
+	}
+
+	sender.messages = nil
+	if err := m.QueryState(context.Background(), []mixer.Target{{Kind: mixer.KindTapDelay}}); err != nil {
+		t.Fatalf("QueryState() error = %v", err)
+	}
+	if len(sender.messages) != 0 {
+		t.Fatalf("messages = % X, want none", sender.messages)
+	}
+
+	if err := m.QueryState(context.Background(), []mixer.Target{{Kind: mixer.KindMuteGroup, Number: 200}}); err == nil {
+		t.Fatal("QueryState() with out of range target succeeded")
+	}
+}
+
+func TestStateRoundTripOverTCP(t *testing.T) {
+	// A fake console that answers every get request with "muted".
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 9)
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			return
+		}
+		_, _ = conn.Write(nrpn.Message(0, buf[2], buf[5], 0, 1))
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+
+	m, err := New(listener.Addr().String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	got := make(chan mixer.Update, 1)
+	m.OnUpdate(func(u mixer.Update) { got <- u })
+
+	target := mixer.Target{Kind: mixer.KindMuteChannel, Number: 0x52}
+	if err := m.QueryState(context.Background(), []mixer.Target{target}); err != nil {
+		t.Fatalf("QueryState() error = %v", err)
+	}
+	select {
+	case u := <-got:
+		if u.Target != target || !u.Muted {
+			t.Fatalf("update = %+v, want %+v muted", u, target)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no state update received")
 	}
 }

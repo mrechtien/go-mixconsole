@@ -117,3 +117,129 @@ func startServer(t *testing.T) (addr string, messages <-chan string, accepts <-c
 	}()
 	return listener.Addr().String(), msgCh, acceptCh
 }
+
+func TestTCPReceivesData(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	// The server echoes the request twice and then closes the connection,
+	// like a console dropping the client.
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 64)
+			n, _ := conn.Read(buf)
+			_, _ = conn.Write(buf[:n])
+			_, _ = conn.Write(buf[:n])
+			_ = conn.Close()
+		}
+	}()
+
+	received := make(chan string, 16)
+	sender, err := NewTCP(listener.Addr().String(), WithReceiver(func(data []byte) {
+		received <- string(data)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+
+	if err := sender.Send(context.Background(), []byte("ab")); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	expectBytes(t, received, "abab")
+
+	// The reader noticed the closed connection; the next send reconnects.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		sender.mu.Lock()
+		disconnected := sender.conn == nil
+		sender.mu.Unlock()
+		if disconnected {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("connection was not dropped after EOF")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := sender.Send(context.Background(), []byte("cd")); err != nil {
+		t.Fatalf("Send() after reconnect error = %v", err)
+	}
+	expectBytes(t, received, "cdcd")
+}
+
+// expectBytes collects fragments until want was received.
+func expectBytes(t *testing.T, received <-chan string, want string) {
+	t.Helper()
+	var got string
+	timeout := time.After(2 * time.Second)
+	for len(got) < len(want) {
+		select {
+		case chunk := <-received:
+			got += chunk
+		case <-timeout:
+			t.Fatalf("received %q, want %q", got, want)
+		}
+	}
+	if got != want {
+		t.Fatalf("received %q, want %q", got, want)
+	}
+}
+
+func TestTCPCloseStopsReader(t *testing.T) {
+	addr, _, _ := startServer(t)
+	calls := make(chan struct{}, 1)
+	sender, err := NewTCP(addr, WithReceiver(func([]byte) { calls <- struct{}{} }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sender.Send(context.Background(), []byte("x")); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = sender.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close() did not return; reader goroutine still running")
+	}
+}
+
+func TestTCPConnectHandler(t *testing.T) {
+	addr, received, _ := startServer(t)
+	connects := 0
+	sender, err := NewTCP(addr, WithConnectHandler(func() { connects++ }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+
+	for _, payload := range []string{"a", "b"} {
+		if err := sender.Send(context.Background(), []byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		expectMessage(t, received, payload)
+	}
+	if connects != 1 {
+		t.Fatalf("connects = %d, want 1", connects)
+	}
+	sender.mu.Lock()
+	sender.closeConnLocked()
+	sender.mu.Unlock()
+	if err := sender.Send(context.Background(), []byte("c")); err != nil {
+		t.Fatal(err)
+	}
+	if connects != 2 {
+		t.Fatalf("connects = %d, want 2 after reconnect", connects)
+	}
+}

@@ -1,0 +1,270 @@
+# MixGo configuration
+
+This directory holds the configuration files MixGo reads at startup. This page
+explains the concepts and the file format. Hardware and mixer specific guides:
+
+| Guide | Covers |
+|-------|--------|
+| [readme-rpi-zero2w.md](readme-rpi-zero2w.md) | Raspberry Pi Zero 2 W: GPIO pin tables, wiring foot switches and LEDs, testing |
+| [readme-cq18t.md](readme-cq18t.md) | Allen & Heath CQ-18T: network setup, mute parameter numbers, tap delay via soft key |
+
+## Concept
+
+MixGo listens to **controls** (foot switches or MIDI controller buttons), looks
+up a **binding** for each control and sends the matching command to the
+**mixer**. Optionally it shows the result on **LEDs**.
+
+```
+ foot switch / MIDI button          MixGo                         mixer
+ ─────────────────────────   ─────────────────────────   ──────────────────────
+   control 17 pressed  ───►  binding: control 17      ───►  mute FX 1 (CQ)
+                             action: mute_channel
+                             target: 0x51
+                                     │
+                                     ▼
+                              LED on GPIO 26 on
+```
+
+| Term | Meaning |
+|------|---------|
+| **input** | Where controls come from: `gpio` (switches wired to the Raspberry Pi) or `portmidi` (USB MIDI controller). |
+| **control** | Number that identifies one switch or button. For GPIO it is the BCM GPIO number, for MIDI the CC number. |
+| **binding** | One rule: "when *control* changes, do *action* on *target*". |
+| **action** | What to do: `mute_channel`, `mute_group` or `tap_delay`. |
+| **target** | Which mixer element to act on (channel, mute group, FX). Its meaning depends on the mixer. |
+| **output** | The mixer type and network address. |
+| **display** | Optional LEDs driven from GPIO pins. |
+| **profile** | A runtime configuration file. Several profiles can exist (one per mixer or venue). |
+| **bootstrap** | A small start-up configuration that lets you pick a profile by pressing a switch. |
+
+### Two kinds of files
+
+| File | Purpose | Example |
+|------|---------|---------|
+| Runtime configuration | Connects controls to one mixer. MixGo runs with exactly one of these. | `config-cq-gpio.yml`, `config-qu.yml` |
+| Bootstrap configuration | Chooses the runtime configuration at start-up. | `bootstrap.yml` |
+
+### Start-up sequence
+
+```
+mixgo --config <file>          mixgo  (no --config)
+        │                              │
+        │                     load bootstrap.yml
+        │                     wait for a profile switch (timeout, e.g. 30s)
+        │                       ├─ switch pressed ──► LED of profile flashes
+        │                       └─ timeout ─────────► use "default" profile
+        ▼                              ▼
+  load runtime configuration ◄─────────┘
+        │
+  connect to mixer, start listening to controls
+```
+
+`--config` (or a positional file argument) skips the bootstrap step. The
+service script `script/start-mixgo.sh` currently always passes `--config`.
+
+## Runtime configuration format
+
+```yaml
+input:
+  type: gpio                 # gpio | portmidi
+  channel: 0                 # MIDI channel, zero based (0 = channel 1)
+  # device: MIDIMATE II Port 1   # portmidi only: MIDI device name
+
+display:                     # optional, omit to run without LEDs
+  type: gpio
+
+output:
+  type: cq                   # cq | qu | xr
+  address: 192.168.1.50:51325
+  # poll_interval: 5s        # re-read the mixer state (default 5s, "off")
+
+bindings:
+  - action: mute_channel
+    control: 17
+    target: 0x51
+    on_value: 1
+    mode: toggle
+    led: 26
+```
+
+### `input`
+
+| Key | Required | Values | Notes |
+|-----|----------|--------|-------|
+| `type` | yes | `gpio`, `portmidi` | `portmidi` needs a build with `make build` (PortMidi support). |
+| `channel` | no | `0`–`15` (default `0`) | Zero based: `0` is MIDI channel 1. For `gpio` any value works; keep `0`. |
+| `device` | portmidi only | device name | Exact name as logged at start-up (`found MIDI input name=...`). |
+
+### `output`
+
+| Key | Required | Values | Notes |
+|-----|----------|--------|-------|
+| `type` | yes | `cq`, `qu`, `xr` | Allen & Heath CQ, Allen & Heath QU, Behringer X Air. |
+| `address` | yes | `host:port` | CQ and QU: port `51325` (MIDI over TCP). X Air: port `10024` (OSC over UDP). |
+| `poll_interval` | no | Go duration (min. `100ms`) or `off`; default `5s` | How often MixGo re-reads the state of all bound targets. See [Mixer state](#mixer-state). |
+
+### `display`
+
+| Key | Required | Values | Notes |
+|-----|----------|--------|-------|
+| `type` | no | `gpio` or empty | Required as soon as any binding has an `led`. |
+
+### `bindings`
+
+| Key | Required | Values | Notes |
+|-----|----------|--------|-------|
+| `action` | yes | `mute_channel`, `mute_group`, `tap_delay` | Legacy spellings `MuteChannel`, `MuteGroup`, `TapDelay` are accepted. |
+| `control` | yes | `0`–`127` | GPIO: BCM GPIO number. MIDI: CC number. Must be unique in a file. |
+| `target` | yes | `0`–`127` | Mixer specific, see the mixer guide. Hex (`0x51`) or decimal (`81`). |
+| `on_value` | yes | `0`–`127` | The value that means "pressed". GPIO: `1`. MIDI: usually `127`. |
+| `mode` | no | `absolute` (default), `toggle`, `momentary` | See [Modes](#modes). |
+| `led` | no | `0`–`127` | BCM GPIO number of the LED for this binding. |
+
+### Actions
+
+| Action | Effect | Mixers |
+|--------|--------|--------|
+| `mute_channel` | Mutes or unmutes one channel (input, FX, output, main). | CQ |
+| `mute_group` | Mutes or unmutes a mute group. | CQ, QU, X Air |
+| `tap_delay` | Sends a tap tempo event for the delay FX. Reacts to presses only. | CQ, QU, X Air |
+
+MixGo refuses to start if a binding uses an action the configured mixer does
+not support.
+
+### Modes
+
+A control reports a value when it changes: GPIO switches send `1` on press and
+`0` on release, MIDI controllers send their configured CC values. The mode
+decides how this becomes a mute state.
+
+| Mode | Behaviour | Use with |
+|------|-----------|----------|
+| `absolute` | Muted while the value equals `on_value`, unmuted otherwise. | Latching switches, MIDI controllers that send 127/0 per state. |
+| `toggle` | Every press flips the mute state, releases are ignored. | Momentary foot switches (most common). |
+| `momentary` | Muted only while the switch is held. | Talkback/cough button style use. |
+
+`tap_delay` ignores the mode setting and reacts to every press. `toggle` is not
+allowed for `tap_delay`. `toggle` and `momentary` require `on_value` > 0.
+
+`toggle` flips the mixer's actual state: if a mute was released on the
+console, the next press mutes, and vice versa (see [Mixer state](#mixer-state)).
+
+### Mixer state
+
+MixGo keeps the state of all bound targets in line with the mixer: LEDs and
+`toggle` switches follow changes made on the console, in a mixer app or by a
+scene recall. What can be read depends on the mixer:
+
+| Mixer | Mutes | Delay tempo | How |
+|-------|-------|-------------|-----|
+| CQ | `mute_channel`, `mute_group` | no (not in the CQ protocol) | "Get" request per target at start-up and every `poll_interval`; reads the mute changes the CQ sends by itself; reads the target back after every command. |
+| X Air | `mute_group` | yes | OSC query per target at start-up and every `poll_interval`; `/xremote` subscription (renewed every 8 s) for changes; reads back after every command. |
+| QU | `mute_group` | no (see the note below) | "Get System State" once per connection; reads the mute changes the Qu sends by itself. |
+
+For the delay tempo, the `tap_delay` LED blinks at the tempo the mixer
+reports - from start-up on, and again when the delay time is changed on the
+mixer. On the CQ and QU it blinks at the tempo MixGo measured.
+
+Notes per mixer:
+
+- **X Air:** the tempo is read from parameter `01` of the FX slot given as
+  `target` - the same parameter MixGo writes the tapped tempo to. Put a delay
+  effect in that slot; with another effect type the LED blinks at a
+  meaningless rate. The X Air sends changes only to clients that renewed
+  `/xremote` within 10 s; MixGo does this by itself, independent of
+  `poll_interval`.
+- **QU:** the Qu has no request for a single parameter. MixGo sends the
+  "Get System State" request once after each (re)connect; the Qu then pushes
+  its parameter state. The QU protocol documents that push as NRPN data, and
+  mutes are Note messages, so the mute groups may only be known after their
+  first change. From then on MixGo follows every mute group change the Qu
+  transmits. The delay tempo is not read: the delay time messages in the
+  current Qu protocol (V1.9) are addressed differently from the messages
+  MixGo sends, and the mapping could not be verified without hardware.
+
+The start-up log shows the mode, e.g. `state_sync="poll every 5s"`,
+`"push only"` (`poll_interval: off`) or `unsupported`. If the mixer is not
+reachable, MixGo keeps retrying and logs once
+`failed to query mixer state, retrying`, then `mixer state query recovered`.
+
+### LED behaviour
+
+| Action | LED |
+|--------|-----|
+| `mute_channel`, `mute_group` | On while muted. Updated after a command was sent successfully and whenever the mixer reports a change. All bindings on the same target share the state. |
+| `tap_delay` | Short flash on each tap. After two taps it blinks at the measured tempo. X Air: blinks at the mixer's delay time from start-up and follows changes made on the mixer. |
+| bootstrap profile | Short flash when the profile was selected. |
+
+## Bootstrap configuration format
+
+```yaml
+input:
+  type: gpio
+  channel: 0
+
+display:
+  type: gpio
+
+timeout: 30s                  # how long to wait for a selection (default 30s)
+default: config-cq-gpio.yml   # used when nothing was selected in time
+
+profiles:
+  - control: 17               # press switch on GPIO 17 ...
+    on_value: 1               # (default 1)
+    led: 26                   # ... flash LED on GPIO 26 ...
+    config: config-cq-gpio.yml  # ... and run this profile
+  - control: 27
+    led: 22
+    config: config-xr.yml
+```
+
+| Key | Required | Notes |
+|-----|----------|-------|
+| `input`, `display` | `input` yes | Same format as in the runtime configuration. |
+| `timeout` | no | Go duration: `10s`, `1m`. Default `30s`. |
+| `default` | no | Profile used on timeout. Without it MixGo exits with an error on timeout. |
+| `profiles[].control` | yes | Unique per file. |
+| `profiles[].on_value` | no | Default `1`. |
+| `profiles[].led` | no | Requires `display.type`. |
+| `profiles[].config` | yes | Path relative to the bootstrap file. |
+
+The same switches can be used for profile selection and later for bindings
+inside the selected profile.
+
+## How to create a new configuration
+
+1. Copy the existing file closest to your setup, for example
+   `cp config-cq-gpio.yml config-mygig.yml`.
+2. Set `input` (see the hardware guide) and `output` (see the mixer guide).
+3. Write one binding per switch: pick the `action`, look up the `target` in the
+   mixer guide, choose a `mode`, add an `led` if wired.
+4. Test it directly:
+   ```bash
+   ./bin/mixgo --config config/config-mygig.yml --log-level debug
+   ```
+   MixGo validates the file first and lists every problem it finds.
+5. Optionally add it as a profile to `bootstrap.yml`, or reference it in
+   `script/start-mixgo.sh`.
+
+## Validation messages
+
+| Message (excerpt) | Fix |
+|-------------------|-----|
+| `field ... not found in type config.Config` | Unknown or misspelled key. Keys are snake_case (`on_value`, not `OnValue`). |
+| `control N is already used by bindings[M]` | Each control may appear only once per file. |
+| `display.type is required when a binding uses an led` | Add `display: {type: gpio}`. |
+| `on_value must be greater than zero in toggle mode` | Use `on_value: 1` (GPIO) or `127` (MIDI). |
+| `toggle mode is not applicable to tap_delay` | Remove `mode` from the `tap_delay` binding. |
+| `mixer "qu" does not support mute_channel` | Use an action the mixer supports, see [Actions](#actions). |
+| `output.address: must be host:port` | Include the port, e.g. `192.168.1.50:51325`. |
+| `output.poll_interval must be "off" or at least 100ms` | Use e.g. `5s`, or `off` to disable polling. |
+
+## Files in this directory
+
+| File | Input | Mixer |
+|------|-------|-------|
+| `bootstrap.yml` | GPIO | – (profile selector) |
+| `config-cq-gpio.yml` | GPIO foot switches + LEDs | Allen & Heath CQ |
+| `config-cq.yml` | USB MIDI foot controller | Allen & Heath CQ |
+| `config-qu.yml` | USB MIDI foot controller | Allen & Heath QU |
+| `config-xr.yml` | USB MIDI foot controller | Behringer X Air |

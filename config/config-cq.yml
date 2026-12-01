@@ -9,6 +9,9 @@ input:
 output:
   type: cq
   address: 192.168.178.55:51325
+  # Re-read the mute state of all bound targets (LEDs, toggle). Default 5s;
+  # "off" relies on the start-up query and changes pushed by the CQ.
+  poll_interval: 5s
 
 bindings:
   - action: mute_channel

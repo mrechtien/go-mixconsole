@@ -16,8 +16,9 @@ type blinker struct {
 	pin   uint8
 	log   *slog.Logger
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
+	mu       sync.Mutex
+	cancel   context.CancelFunc
+	interval time.Duration // current blink interval, 0 when stopped
 }
 
 func newBlinker(panel display.Panel, pin uint8, log *slog.Logger) *blinker {
@@ -35,6 +36,7 @@ func (b *blinker) Start(interval time.Duration) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancel = cancel
+	b.interval = interval
 	b.mu.Unlock()
 
 	pulse := interval / 4
@@ -65,4 +67,12 @@ func (b *blinker) Stop() {
 		b.cancel()
 		b.cancel = nil
 	}
+	b.interval = 0
+}
+
+// Interval returns the current blink interval, or zero when stopped.
+func (b *blinker) Interval() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.interval
 }

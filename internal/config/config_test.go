@@ -242,3 +242,49 @@ func writeConfig(t *testing.T, content string) string {
 	}
 	return path
 }
+
+func TestLoadPollInterval(t *testing.T) {
+	base := `
+input:
+  type: gpio
+output:
+  type: cq
+  address: 192.168.1.10:51325
+%s
+bindings:
+  - action: mute_group
+    control: 5
+    target: 0
+    on_value: 1
+`
+	tests := []struct {
+		line    string
+		want    time.Duration
+		wantErr string
+	}{
+		{"", DefaultPollInterval, ""},
+		{"  poll_interval: 2s", 2 * time.Second, ""},
+		{"  poll_interval: off", 0, ""},
+		{"  poll_interval: false", 0, ""},
+		{"  poll_interval: 0s", 0, ""},
+		{"  poll_interval: 10ms", 0, "poll_interval"},
+		{"  poll_interval: -1s", 0, "poll_interval"},
+		{"  poll_interval: soon", 0, "invalid duration"},
+	}
+	for _, tt := range tests {
+		cfg, err := Load(writeConfig(t, strings.Replace(base, "%s", tt.line, 1)))
+		if tt.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("%q: error = %v, want %q", tt.line, err, tt.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%q: Load() error = %v", tt.line, err)
+			continue
+		}
+		if got := cfg.Output.StatePollInterval(); got != tt.want {
+			t.Errorf("%q: poll interval = %s, want %s", tt.line, got, tt.want)
+		}
+	}
+}

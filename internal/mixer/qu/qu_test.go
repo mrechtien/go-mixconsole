@@ -94,3 +94,70 @@ func TestDelayValues(t *testing.T) {
 		}
 	}
 }
+
+func TestReceiveMuteGroupUpdates(t *testing.T) {
+	m := newWithSender(&fakeSender{}, nil)
+	var updates []mixer.Update
+	m.OnUpdate(func(u mixer.Update) { updates = append(updates, u) })
+
+	m.receive([]byte{0xFE})                               // active sensing
+	m.receive([]byte{0x90, 0x52, 0x7F, 0x90, 0x52, 0x00}) // group 3 on (spec format)
+	m.receive([]byte{0x90, 0x50, 0x3F, 0x80, 0x50, 0x00}) // group 1 off, note off ignored
+	m.receive([]byte{0x90, 0x53})                         // fragmented, running status
+	m.receive([]byte{0x40, 0x53, 0x01})
+	m.receive([]byte{0x90, 0x20, 0x7F}) // input 1 mute: not tracked
+	m.receive([]byte{0x91, 0x51, 0x7F}) // other MIDI channel
+	m.receive(getSystemState)           // sysex skipped
+
+	want := []mixer.Update{
+		{Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: 2}, Muted: true},
+		{Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: 0}, Muted: false},
+		{Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: 3}, Muted: true},
+		{Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: 3}, Muted: false},
+	}
+	if len(updates) != len(want) {
+		t.Fatalf("updates = %+v, want %+v", updates, want)
+	}
+	for i := range want {
+		if updates[i] != want[i] {
+			t.Fatalf("updates = %+v, want %+v", updates, want)
+		}
+	}
+}
+
+func TestQueryStateOncePerConnection(t *testing.T) {
+	sender := &fakeSender{}
+	m := newWithSender(sender, nil)
+	groups := []mixer.Target{{Kind: mixer.KindMuteGroup, Number: 2}}
+
+	if err := m.QueryState(context.Background(), []mixer.Target{{Kind: mixer.KindTapDelay, Number: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages) != 0 {
+		t.Fatalf("tap delay only must not request state, got % X", sender.messages)
+	}
+
+	for i := 0; i < 3; i++ {
+		if err := m.QueryState(context.Background(), groups); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sender.messages) != 1 || !bytes.Equal(sender.messages[0], getSystemState) {
+		t.Fatalf("messages = % X, want one system state request", sender.messages)
+	}
+
+	m.needSync.Store(true) // as set by the transport on reconnect
+	if err := m.QueryState(context.Background(), groups); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages) != 2 {
+		t.Fatalf("messages = %d, want a new request after reconnect", len(sender.messages))
+	}
+
+	sender.err = errors.New("dial: refused")
+	m.needSync.Store(true)
+	_ = m.QueryState(context.Background(), groups)
+	if !m.needSync.Load() {
+		t.Fatal("a failed request must be retried")
+	}
+}

@@ -80,3 +80,30 @@ type Mixer interface {
 	SetTapTempo(ctx context.Context, fx uint8, tempo time.Duration) error
 	Close() error
 }
+
+// Update reports the state of a target as seen by the mixer. Which field is
+// set depends on Target.Kind.
+type Update struct {
+	Target Target
+	// Muted is the state of a KindMuteGroup or KindMuteChannel target.
+	Muted bool
+	// Tempo is the delay time of a KindTapDelay target. Zero means unknown.
+	Tempo time.Duration
+}
+
+// UpdateFunc receives state updates from a mixer.
+type UpdateFunc func(Update)
+
+// StateReader is an optional port implemented by mixers that can report their
+// internal state. Updates are delivered both in response to QueryState and
+// when the state changes on the console itself (or through another client).
+type StateReader interface {
+	// OnUpdate registers fn as the receiver of state updates, replacing any
+	// previous one; nil unregisters it. fn is called from a transport
+	// goroutine and must not block.
+	OnUpdate(fn UpdateFunc)
+	// QueryState asks the mixer for the current state of targets. Answers
+	// arrive asynchronously through the OnUpdate handler. Targets of kinds
+	// without readable state are skipped.
+	QueryState(ctx context.Context, targets []Target) error
+}

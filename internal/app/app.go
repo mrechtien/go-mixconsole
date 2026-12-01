@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"github.com/mrechtien/mixgo/internal/config"
 	"github.com/mrechtien/mixgo/internal/input"
+	"github.com/mrechtien/mixgo/internal/mixer"
 )
 
 // Options configures the application.
@@ -75,11 +77,35 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer dispatcher.Close()
 
+	// Keep the mute state and LEDs in line with the mixer, if it can report
+	// its state. The syncer is stopped before the mixer is closed.
+	syncCtx, stopSync := context.WithCancel(ctx)
+	var syncWG sync.WaitGroup
+	defer func() {
+		stopSync()
+		syncWG.Wait()
+	}()
+	stateSync := "unsupported"
+	if reader, ok := mix.(mixer.StateReader); ok {
+		poll := cfg.Output.StatePollInterval()
+		stateSync = "push only"
+		if poll > 0 {
+			stateSync = "poll every " + poll.String()
+		}
+		s := newSyncer(reader, dispatcher.StateTargets(), poll, dispatcher.Apply, log)
+		syncWG.Add(1)
+		go func() {
+			defer syncWG.Done()
+			s.Run(syncCtx)
+		}()
+	}
+
 	log.Info("mixgo started",
 		"mixer", mix.Name(),
 		"address", cfg.Output.Address,
 		"input", cfg.Input.Type,
 		"bindings", len(cfg.Bindings),
+		"state_sync", stateSync,
 	)
 
 	err = src.Run(ctx, func(ev input.Event) {

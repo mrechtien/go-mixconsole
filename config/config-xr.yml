@@ -9,6 +9,9 @@ input:
 output:
   type: xr
   address: 10.10.10.10:10024
+  # Re-read the mixer state of all bound targets (LEDs, toggle). Default 5s;
+  # "off" relies on the start-up query and changes pushed by the mixer.
+  poll_interval: 5s
 
 bindings:
   - action: mute_group

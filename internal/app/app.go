@@ -119,6 +119,16 @@ func Run(ctx context.Context, opts Options) error {
 	return nil
 }
 
+// loadConfig returns the runtime configuration: the one given with
+// --config, or the one selected in the bootstrap phase:
+//
+//  1. load the bootstrap configuration and check the profiles it offers
+//  2. open the bootstrap input and display
+//  3. light the LED of every profile and wait for a profile control; after
+//     the bootstrap timeout the default profile is used
+//
+// The bootstrap hardware is closed again, and Run initialises input, display
+// and mixer from the selected configuration.
 func loadConfig(ctx context.Context, opts Options, log *slog.Logger) (config.Config, error) {
 	if opts.ConfigPath != "" {
 		return config.Load(opts.ConfigPath)
@@ -132,10 +142,45 @@ func loadConfig(ctx context.Context, opts Options, log *slog.Logger) (config.Con
 	if err != nil {
 		return config.Config{}, fmt.Errorf("load bootstrap configuration (use --config to bypass bootstrap): %w", err)
 	}
-
-	path, err := selectProfile(ctx, boot, log)
+	boot, err = checkProfiles(boot, log)
 	if err != nil {
 		return config.Config{}, err
 	}
+
+	path := boot.Default
+	if len(boot.Profiles) > 0 {
+		if path, err = selectProfile(ctx, boot, log); err != nil {
+			return config.Config{}, err
+		}
+	}
+	log.Info("loading configuration", "config", path)
 	return config.Load(path)
+}
+
+// checkProfiles validates the configuration of every profile up front, so a
+// broken profile is reported at start-up instead of after it was selected.
+// Broken profiles are not offered (their LED stays off); a broken default is
+// an error. Without any usable profile the default is used directly.
+func checkProfiles(boot config.Bootstrap, log *slog.Logger) (config.Bootstrap, error) {
+	usable := make([]config.Profile, 0, len(boot.Profiles))
+	for _, profile := range boot.Profiles {
+		if _, err := config.Load(profile.Config); err != nil {
+			log.Error("profile not available", "control", profile.Control, "error", err)
+			continue
+		}
+		usable = append(usable, profile)
+	}
+	if boot.Default != "" {
+		if _, err := config.Load(boot.Default); err != nil {
+			return config.Bootstrap{}, fmt.Errorf("default profile: %w", err)
+		}
+	}
+	if len(usable) == 0 {
+		if boot.Default == "" {
+			return config.Bootstrap{}, errors.New("no usable profile and no default configured")
+		}
+		log.Warn("no usable profile, using default", "config", boot.Default)
+	}
+	boot.Profiles = usable
+	return boot, nil
 }

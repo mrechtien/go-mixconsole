@@ -49,13 +49,19 @@ up a **binding** for each control and sends the matching command to the
 ```
 mixgo --config <file>          mixgo  (no --config)
         │                              │
-        │                     load bootstrap.yml
-        │                     wait for a profile switch (timeout, e.g. 30s)
-        │                       ├─ switch pressed ──► LED of profile flashes
-        │                       └─ timeout ─────────► use "default" profile
+        │                     1. load bootstrap.yml, check every profile
+        │                     2. open bootstrap input + display
+        │                     3. LEDs of all profiles on, wait (timeout, e.g. 30s)
+        │                       ├─ switch pressed ──► other LEDs off, LED of the
+        │                       │                     profile blinks 3x, wait for
+        │                       │                     the switch to be released
+        │                       └─ timeout ─────────► "default" profile (its LED
+        │                                             blinks if it is a profile)
+        │                     close bootstrap input + display
         ▼                              ▼
   load runtime configuration ◄─────────┘
         │
+  open input + display of that configuration,
   connect to mixer, start listening to controls
 ```
 
@@ -193,7 +199,7 @@ reachable, MixGo keeps retrying and logs once
 |--------|-----|
 | `mute_channel`, `mute_group` | On while muted. Updated after a command was sent successfully and whenever the mixer reports a change. All bindings on the same target share the state. |
 | `tap_delay` | Short flash on each tap. After two taps it blinks at the measured tempo. X Air: blinks at the mixer's delay time from start-up and follows changes made on the mixer. |
-| bootstrap profile | Short flash when the profile was selected. |
+| bootstrap profile | On while MixGo waits for a selection. After the selection all are switched off and the selected profile's LED blinks three times. |
 
 ## Bootstrap configuration format
 
@@ -211,8 +217,8 @@ default: config-cq-gpio.yml   # used when nothing was selected in time
 profiles:
   - control: 17               # press switch on GPIO 17 ...
     on_value: 1               # (default 1)
-    led: 26                   # ... flash LED on GPIO 26 ...
-    config: config-cq-gpio.yml  # ... and run this profile
+    led: 26                   # ... (LED on GPIO 26 is lit while waiting) ...
+    config: config-cq-gpio.yml  # ... to run this profile
   - control: 27
     led: 22
     config: config-xr.yml
@@ -220,16 +226,23 @@ profiles:
 
 | Key | Required | Notes |
 |-----|----------|-------|
-| `input`, `display` | `input` yes | Same format as in the runtime configuration. |
+| `input`, `display` | `input` yes | Same format as in the runtime configuration. Used only while selecting; afterwards the selected configuration's own `input` and `display` are opened. |
 | `timeout` | no | Go duration: `10s`, `1m`. Default `30s`. |
-| `default` | no | Profile used on timeout. Without it MixGo exits with an error on timeout. |
+| `default` | no | Configuration used on timeout. Without it MixGo exits with an error on timeout. Must be valid, MixGo refuses to start otherwise. |
 | `profiles[].control` | yes | Unique per file. |
 | `profiles[].on_value` | no | Default `1`. |
 | `profiles[].led` | no | Requires `display.type`. |
 | `profiles[].config` | yes | Path relative to the bootstrap file. |
 
 The same switches can be used for profile selection and later for bindings
-inside the selected profile.
+inside the selected profile: MixGo waits until the selection switch is
+released (at most 3 s) before the selected configuration takes over, so the
+release is not seen as a binding event.
+
+All profile configurations are checked at start-up. A profile whose
+configuration is missing or invalid is logged (`profile not available`) and
+not offered - its LED stays off. Without any usable profile MixGo starts the
+`default` configuration directly.
 
 ## How to create a new configuration
 

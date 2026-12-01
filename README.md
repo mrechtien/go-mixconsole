@@ -196,12 +196,12 @@ sudo loginctl enable-linger "$USER"
 systemctl --user enable --now mixgo.service
 ```
 
-`script/start-mixgo.sh` selects a configuration based on the address of
-`wlan0` and passes it via `--config`, which bypasses the bootstrap selector.
-Remove the argument from the script if you prefer bootstrap selection.
-
-A `wpa_supplicant` template for multiple WiFi networks is available in
-`resources/wpa_supplicant.conf`.
+`script/start-mixgo.sh` starts MixGo with `config/bootstrap.yml`: pick a
+profile with its foot switch, or the default is used after the timeout. A
+profile's configuration may contain a `network` section; MixGo then joins
+that Wi-Fi itself (via `nmcli`) and waits until the mixer answers, so no
+network needs to be up when the service starts. See
+[config/README.md](config/README.md).
 
 ## Testing
 

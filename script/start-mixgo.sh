@@ -1,9 +1,14 @@
 #!/bin/bash
 #
-# Startup script using the current ip address/net to determine the matching
-# configuration file and launch the application.
+# Startup script for the MixGo service.
 #
-# Passing --config bypasses the interactive bootstrap profile selector.
+# Runs MixGo with the bootstrap configuration: MixGo lights the LEDs of the
+# profiles in config/bootstrap.yml, waits for a profile switch (or uses the
+# default profile after the timeout) and then joins the Wi-Fi network of the
+# selected configuration itself. No network needs to be up before starting.
+#
+# Additional arguments are passed on to mixgo, e.g. --log-level debug.
+# To bypass the profile selection run mixgo directly with --config <file>.
 #
 ###
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
@@ -12,19 +17,12 @@ cd "${SCRIPT_DIR}/.." || exit 1
 WORKDIR=$(pwd)
 echo "Working directory ${WORKDIR}"
 
-while ! ip -force -4 addr show wlan0 | grep -q inet; do
-    echo "Waiting for wlan0 to be up"
-    sleep 3
-done
+BOOTSTRAP='config/bootstrap.yml'
 
-CFG='config/config-qu.yml'
-if ip addr list | grep wlan0 | grep -q 10.10.10.; then
-    CFG='config/config-xr.yml'
-fi
-
-echo "Using config: ${CFG}"
 BINARY="${WORKDIR}/bin/mixgo"
 if [ ! -x "${BINARY}" ]; then
     BINARY="${WORKDIR}/mixgo"
 fi
-exec "${BINARY}" --config "${CFG}"
+
+echo "Using bootstrap: ${BOOTSTRAP}"
+exec "${BINARY}" --bootstrap "${BOOTSTRAP}" "$@"

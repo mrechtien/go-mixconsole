@@ -9,6 +9,19 @@ import (
 	"github.com/mrechtien/mixgo/internal/display"
 )
 
+// tapFlash is how long the tap delay LED lights up, both on a tap and on
+// every beat while blinking at the tempo.
+const tapFlash = 40 * time.Millisecond
+
+// flashFor returns the LED on-time for a blink interval: tapFlash, but at
+// most a quarter of the interval, so the LED is visibly off between beats.
+func flashFor(interval time.Duration) time.Duration {
+	if quarter := interval / 4; quarter < tapFlash {
+		return quarter
+	}
+	return tapFlash
+}
+
 // blinker repeatedly pulses an LED at a given interval. A new Start replaces
 // the previously running blink interval.
 type blinker struct {
@@ -39,10 +52,7 @@ func (b *blinker) Start(interval time.Duration) {
 	b.interval = interval
 	b.mu.Unlock()
 
-	pulse := interval / 4
-	if pulse < 20*time.Millisecond {
-		pulse = 20 * time.Millisecond
-	}
+	pulse := flashFor(interval)
 
 	go func() {
 		ticker := time.NewTicker(interval)

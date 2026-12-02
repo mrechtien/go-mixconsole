@@ -156,7 +156,7 @@ func (d *Dispatcher) handleTap(ctx context.Context, binding config.Binding, key 
 	}
 
 	if binding.LED != nil {
-		if err := d.panel.Pulse(*binding.LED, 100*time.Millisecond); err != nil {
+		if err := d.panel.Pulse(*binding.LED, tapFlash); err != nil {
 			d.log.Warn("failed to pulse led", "pin", *binding.LED, "error", err)
 		}
 	}

@@ -385,3 +385,17 @@ func TestDispatcherTapReadsBackTempo(t *testing.T) {
 		t.Fatalf("tempo = %s, want 2s", got)
 	}
 }
+
+func TestFlashFor(t *testing.T) {
+	tests := map[time.Duration]time.Duration{
+		2 * time.Second:        tapFlash,
+		500 * time.Millisecond: tapFlash,
+		160 * time.Millisecond: tapFlash,
+		100 * time.Millisecond: 25 * time.Millisecond,
+	}
+	for interval, want := range tests {
+		if got := flashFor(interval); got != want {
+			t.Errorf("flashFor(%s) = %s, want %s", interval, got, want)
+		}
+	}
+}

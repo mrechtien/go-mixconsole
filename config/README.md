@@ -241,7 +241,7 @@ reachable, MixGo keeps retrying and logs once
 | Action | LED |
 |--------|-----|
 | `mute_channel`, `mute_group` | On while muted. Updated after a command was sent successfully and whenever the mixer reports a change. All bindings on the same target share the state. |
-| `tap_delay` | Short flash on each tap. After two taps it blinks at the measured tempo. X Air: blinks at the mixer's delay time from start-up and follows changes made on the mixer. |
+| `tap_delay` | Short flash (40 ms) on each tap. After two taps it flashes on every beat of the measured tempo. X Air: blinks at the mixer's delay time from start-up and follows changes made on the mixer. |
 | bootstrap profile | On while MixGo waits for a selection. After the selection all are switched off and the selected profile's LED blinks three times. |
 
 ## Bootstrap configuration format

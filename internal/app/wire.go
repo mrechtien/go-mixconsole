@@ -79,12 +79,18 @@ func kindFor(action config.Action) (mixer.Kind, bool) {
 func validateCapabilities(bindings []config.Binding, m mixer.Mixer) error {
 	caps := m.Capabilities()
 	for i, binding := range bindings {
-		kind, ok := kindFor(binding.Action)
-		if !ok {
-			continue // reported by config validation
+		actions := map[string]config.Action{fmt.Sprintf("bindings[%d]", i): binding.Action}
+		if binding.LongPress != nil {
+			actions[fmt.Sprintf("bindings[%d].long_press", i)] = binding.LongPress.Action
 		}
-		if !caps.Supports(kind) {
-			return fmt.Errorf("bindings[%d]: mixer %q does not support %s", i, m.Name(), kind)
+		for where, action := range actions {
+			kind, ok := kindFor(action)
+			if !ok {
+				continue // no mixer feature (command), or reported by config validation
+			}
+			if !caps.Supports(kind) {
+				return fmt.Errorf("%s: mixer %q does not support %s", where, m.Name(), kind)
+			}
 		}
 	}
 	return nil

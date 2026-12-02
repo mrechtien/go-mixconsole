@@ -22,7 +22,30 @@ const (
 	ActionMuteGroup   Action = "mute_group"
 	ActionMuteChannel Action = "mute_channel"
 	ActionTapDelay    Action = "tap_delay"
+	// ActionCommand runs a host command (see Command) on press.
+	ActionCommand Action = "command"
 )
+
+// Command is a host command a binding can run.
+type Command string
+
+const (
+	// CommandShutdown shuts the host (Raspberry Pi) down cleanly and powers
+	// it off.
+	CommandShutdown Command = "shutdown"
+)
+
+// Valid reports whether c is a known command.
+func (c Command) Valid() bool {
+	return c == CommandShutdown
+}
+
+// DefaultLongPressTime is the hold time of a long press when
+// long_press.time is not set.
+const DefaultLongPressTime = 800 * time.Millisecond
+
+// minLongPressTime keeps long presses distinguishable from normal presses.
+const minLongPressTime = 300 * time.Millisecond
 
 // NormalizeAction converts both the current snake_case names and the legacy
 // CamelCase names to an Action.
@@ -36,6 +59,8 @@ func NormalizeAction(s string) Action {
 		return ActionMuteChannel
 	case "tapdelay":
 		return ActionTapDelay
+	case "command":
+		return ActionCommand
 	default:
 		return Action(strings.TrimSpace(s))
 	}
@@ -44,7 +69,7 @@ func NormalizeAction(s string) Action {
 // Valid reports whether a is a known action.
 func (a Action) Valid() bool {
 	switch a {
-	case ActionMuteGroup, ActionMuteChannel, ActionTapDelay:
+	case ActionMuteGroup, ActionMuteChannel, ActionTapDelay, ActionCommand:
 		return true
 	default:
 		return false
@@ -149,13 +174,29 @@ type Display struct {
 
 // Binding maps an input control to a mixer target.
 type Binding struct {
-	Action  Action `yaml:"action"`
-	Control uint8  `yaml:"control"`
-	Target  uint8  `yaml:"target"`
-	OnValue uint8  `yaml:"on_value"`
-	LED     *uint8 `yaml:"led,omitempty"`
-	Mode    Mode   `yaml:"mode,omitempty"`
+	Action  Action  `yaml:"action"`
+	Control uint8   `yaml:"control"`
+	Target  uint8   `yaml:"target"`
+	Command Command `yaml:"command,omitempty"` // for action command
+	OnValue uint8   `yaml:"on_value"`
+	LED     *uint8  `yaml:"led,omitempty"`
+	Mode    Mode    `yaml:"mode,omitempty"`
+	// LongPress is a second action, run when the control is held for
+	// LongPress.Time. The binding's own action then runs on release.
+	LongPress *LongPress `yaml:"long_press,omitempty"`
 }
+
+// LongPress is the action of a binding when its control is held.
+type LongPress struct {
+	Action  Action   `yaml:"action"` // mute_group, mute_channel or command
+	Target  uint8    `yaml:"target"`
+	Command Command  `yaml:"command,omitempty"`
+	LED     *uint8   `yaml:"led,omitempty"`
+	Time    Duration `yaml:"time,omitempty"` // default DefaultLongPressTime
+}
+
+// HoldTime returns the hold time of the long press.
+func (l LongPress) HoldTime() time.Duration { return l.Time.Or(DefaultLongPressTime) }
 
 // Config is a runtime configuration.
 type Config struct {
@@ -396,10 +437,49 @@ func (c Config) Validate() error {
 		if b.Action == ActionTapDelay && b.OnValue == 0 {
 			add("%s.on_value must be greater than zero for tap_delay", prefix)
 		}
+		validateCommand(add, prefix, b.Action, b.Command)
+		if b.Action == ActionCommand {
+			if b.Mode != ModeAbsolute {
+				add("%s.mode is not applicable to command", prefix)
+			}
+			if b.OnValue == 0 {
+				add("%s.on_value must be greater than zero for command", prefix)
+			}
+		}
 		if b.LED != nil {
 			ledsUsed = true
 			if *b.LED > 127 {
 				add("%s.led must be between 0 and 127, got %d", prefix, *b.LED)
+			}
+		}
+		if lp := b.LongPress; lp != nil {
+			lpPrefix := prefix + ".long_press"
+			switch lp.Action {
+			case ActionMuteGroup, ActionMuteChannel, ActionCommand:
+			default:
+				add("%s.action must be \"mute_group\", \"mute_channel\" or \"command\", got %q", lpPrefix, lp.Action)
+			}
+			if lp.Target > 127 {
+				add("%s.target must be between 0 and 127, got %d", lpPrefix, lp.Target)
+			}
+			validateCommand(add, lpPrefix, lp.Action, lp.Command)
+			if lp.Time != 0 && time.Duration(lp.Time) < minLongPressTime {
+				add("%s.time must be at least %s, got %s", lpPrefix, minLongPressTime, time.Duration(lp.Time))
+			}
+			if lp.LED != nil {
+				ledsUsed = true
+				if *lp.LED > 127 {
+					add("%s.led must be between 0 and 127, got %d", lpPrefix, *lp.LED)
+				}
+			}
+			// The short action runs on release, so it must react to the
+			// press alone.
+			pressOnly := b.Action == ActionTapDelay || b.Action == ActionCommand || b.Mode == ModeToggle
+			if !pressOnly {
+				add("%s: a binding with long_press needs mode toggle (or action tap_delay/command)", prefix)
+			}
+			if b.OnValue == 0 {
+				add("%s.on_value must be greater than zero with long_press", prefix)
 			}
 		}
 		if prev, ok := seen[b.Control]; ok {
@@ -472,6 +552,16 @@ func (b Bootstrap) Validate() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// validateCommand checks the command option of an action.
+func validateCommand(add func(string, ...any), prefix string, action Action, command Command) {
+	switch {
+	case action == ActionCommand && !command.Valid():
+		add("%s.command must be \"shutdown\", got %q", prefix, command)
+	case action != ActionCommand && command != "":
+		add("%s.command is only allowed for action command", prefix)
+	}
 }
 
 func validateAddress(address string) error {

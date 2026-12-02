@@ -163,12 +163,14 @@ network with higher autoconnect priority only when this one is lost.
 
 | Key | Required | Values | Notes |
 |-----|----------|--------|-------|
-| `action` | yes | `mute_channel`, `mute_group`, `tap_delay` | Legacy spellings `MuteChannel`, `MuteGroup`, `TapDelay` are accepted. |
+| `action` | yes | `mute_channel`, `mute_group`, `tap_delay`, `command` | Legacy spellings `MuteChannel`, `MuteGroup`, `TapDelay` are accepted. |
 | `control` | yes | `0`–`127` | GPIO: BCM GPIO number. MIDI: CC number. Must be unique in a file. |
-| `target` | yes | `0`–`127` | Mixer specific, see the mixer guide. Hex (`0x51`) or decimal (`81`). |
+| `target` | yes* | `0`–`127` | Mixer specific, see the mixer guide. Hex (`0x51`) or decimal (`81`). *Not used by `command`. |
+| `command` | for `command` | `shutdown` | See [Commands](#commands). |
 | `on_value` | yes | `0`–`127` | The value that means "pressed". GPIO: `1`. MIDI: usually `127`. |
 | `mode` | no | `absolute` (default), `toggle`, `momentary` | See [Modes](#modes). |
 | `led` | no | `0`–`127` | BCM GPIO number of the LED for this binding. |
+| `long_press` | no | see [Long press](#long-press) | A second action when the control is held. |
 
 ### Actions
 
@@ -177,9 +179,67 @@ network with higher autoconnect priority only when this one is lost.
 | `mute_channel` | Mutes or unmutes one channel (input, FX, output, main). | CQ |
 | `mute_group` | Mutes or unmutes a mute group. | CQ, QU, X Air |
 | `tap_delay` | Sends a tap tempo event for the delay FX. Reacts to presses only. | CQ, QU, X Air |
+| `command` | Runs a host command on the Raspberry Pi, see [Commands](#commands). Reacts to presses only. | all |
 
 MixGo refuses to start if a binding uses an action the configured mixer does
 not support.
+
+### Long press
+
+A binding can have a second action that runs when its control is held:
+
+```yaml
+  - action: mute_channel      # short press: toggle the FX 2 return
+    control: 17
+    target: 0x52
+    on_value: 1
+    mode: toggle
+    led: 26
+    long_press:               # held for 0.8 s: shut the Raspberry Pi down
+      action: command
+      command: shutdown
+```
+
+| Key | Required | Values | Notes |
+|-----|----------|--------|-------|
+| `action` | yes | `mute_channel`, `mute_group`, `command` | Mutes toggle on every long press. |
+| `target` | for mutes | `0`–`127` | As for bindings. |
+| `command` | for `command` | `shutdown` | See [Commands](#commands). |
+| `led` | no | `0`–`127` | LED showing the state of the long press mute target (or flashing for a command). |
+| `time` | no | Go duration, at least `300ms`; default `800ms` | How long the control must be held. |
+
+- The long press action runs as soon as the hold time is reached, while the
+  control is still held. Releasing it afterwards does nothing.
+- On a control with `long_press`, the short action runs on **release** (it can
+  only be told apart from a long press then). Tap tempo still uses the time of
+  the press, but fast tapping is better done on a control without
+  `long_press`.
+- Only bindings that react to presses can have a long press: `mode: toggle`,
+  `tap_delay` or `command`. `absolute` and `momentary` react to holding the
+  control, which would conflict.
+- Long press needs press and release events: GPIO switches, and MIDI
+  controllers that send a value on press and another on release.
+
+### Commands
+
+The `command` action runs a fixed host command - on a short press as a
+binding of its own, or as a long press (recommended for `shutdown`, so a
+stray tap cannot switch the Pi off on stage). Its LED, if any, flashes once
+as acknowledgement.
+
+| `command` | Runs | Effect |
+|-----------|------|--------|
+| `shutdown` | `sudo -n shutdown -P now` | Shuts the Raspberry Pi down cleanly and powers it off. Wait until its green activity LED stays off before unplugging the power. |
+
+The Raspberry Pi has no power switch: "powered off" means the system is halted
+and the processor stopped, while the board still draws a little current from
+the supply until it is unplugged. To switch an external supply or relay off
+as well, the `gpio-poweroff` overlay can drive a GPIO pin at power-off (see
+the Raspberry Pi `config.txt` documentation).
+
+Commands need password-less sudo for the MixGo user (the default for the
+Raspberry Pi OS user). Without it the log shows `command failed ... a
+password is required`.
 
 ### Modes
 
@@ -318,6 +378,8 @@ not offered - its LED stays off. Without any usable profile MixGo starts the
 | `display.type is required when a binding uses an led` | Add `display: {type: gpio}`. |
 | `on_value must be greater than zero in toggle mode` | Use `on_value: 1` (GPIO) or `127` (MIDI). |
 | `toggle mode is not applicable to tap_delay` | Remove `mode` from the `tap_delay` binding. |
+| `a binding with long_press needs mode toggle` | Add `mode: toggle`, see [Long press](#long-press). |
+| `command must be "shutdown"` | Set `command: shutdown` for `action: command`. |
 | `mixer "qu" does not support mute_channel` | Use an action the mixer supports, see [Actions](#actions). |
 | `output.address: must be host:port` | Include the port, e.g. `192.168.1.50:51325`. |
 | `output.poll_interval must be "off" or at least 100ms` | Use e.g. `5s`, or `off` to disable polling. |

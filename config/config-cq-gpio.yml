@@ -32,6 +32,17 @@ bindings:
     led: 26
 
   # Examples:
+  # Short press: toggle the FX 2 return; held for 0.8 s: shut the Pi down.
+  # - action: mute_channel
+  #   control: 27
+  #   target: 82
+  #   on_value: 1
+  #   mode: toggle
+  #   led: 22
+  #   long_press:
+  #     action: command
+  #     command: shutdown
+  #
   # - action: mute_channel
   #   control: 17
   #   target: 81

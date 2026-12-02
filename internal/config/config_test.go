@@ -348,3 +348,67 @@ func TestIsBootstrap(t *testing.T) {
 		t.Fatalf("IsBootstrap(config/bootstrap.yml) = %v, %v; want true", ok, err)
 	}
 }
+
+func TestLoadLongPressAndCommand(t *testing.T) {
+	base := `
+input:
+  type: gpio
+display:
+  type: gpio
+output:
+  type: cq
+  address: 192.168.1.10:51325
+bindings:
+%s
+`
+	cfg, err := Load(writeConfig(t, strings.Replace(base, "%s", `  - action: mute_channel
+    control: 17
+    target: 82
+    on_value: 1
+    mode: toggle
+    led: 26
+    long_press:
+      action: command
+      command: shutdown
+  - action: tap_delay
+    control: 27
+    target: 2
+    on_value: 1
+    long_press:
+      action: mute_group
+      target: 1
+      led: 19
+      time: 1s
+  - action: Command
+    command: shutdown
+    control: 5
+    on_value: 1`, 1)))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	lp := cfg.Bindings[0].LongPress
+	if lp == nil || lp.Action != ActionCommand || lp.Command != CommandShutdown || lp.HoldTime() != DefaultLongPressTime {
+		t.Fatalf("long_press = %+v, want shutdown with the default hold time", lp)
+	}
+	if got := cfg.Bindings[1].LongPress.HoldTime(); got != time.Second {
+		t.Fatalf("hold time = %s, want 1s", got)
+	}
+	if cfg.Bindings[2].Action != ActionCommand {
+		t.Fatalf("action = %q, want command", cfg.Bindings[2].Action)
+	}
+
+	for bindings, wantErr := range map[string]string{
+		"  - action: command\n    control: 5\n    on_value: 1":                                                                                    "command must be \"shutdown\"",
+		"  - action: command\n    command: reboot\n    control: 5\n    on_value: 1":                                                               "command must be \"shutdown\"",
+		"  - action: mute_group\n    command: shutdown\n    control: 5\n    on_value: 1":                                                          "only allowed for action command",
+		"  - action: command\n    command: shutdown\n    control: 5\n    on_value: 1\n    mode: toggle":                                           "mode is not applicable to command",
+		"  - action: mute_group\n    control: 5\n    on_value: 1\n    long_press:\n      action: mute_group\n      target: 1":                     "needs mode toggle",
+		"  - action: mute_group\n    control: 5\n    on_value: 1\n    mode: toggle\n    long_press:\n      action: tap_delay":                     "long_press.action must be",
+		"  - action: mute_group\n    control: 5\n    on_value: 1\n    mode: toggle\n    long_press:\n      action: mute_group\n      time: 100ms": "time must be at least",
+	} {
+		_, err := Load(writeConfig(t, strings.Replace(base, "%s", bindings, 1)))
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%q: error = %v, want %q", bindings, err, wantErr)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/mrechtien/mixgo/internal/display"
 	"github.com/mrechtien/mixgo/internal/input"
 	"github.com/mrechtien/mixgo/internal/mixer"
+	"github.com/mrechtien/mixgo/internal/system"
 )
 
 // Options configures the application.
@@ -125,7 +126,7 @@ func runConfig(ctx context.Context, cfg config.Config, status *statusDisplay, lo
 		}
 	}()
 
-	dispatcher, err := NewDispatcher(cfg, mix, panel, log)
+	dispatcher, err := NewDispatcher(cfg, mix, panel, log, WithCommands(system.NewExec(log)))
 	if err != nil {
 		return fmt.Errorf("create dispatcher: %w", err)
 	}

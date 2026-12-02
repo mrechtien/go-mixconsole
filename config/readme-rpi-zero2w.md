@@ -260,7 +260,7 @@ Then run MixGo with debug logging:
 | `initialise gpio host` error | No GPIO access, or not running on a Pi | Check permissions. GPIO only works on the Pi. |
 | Switch never triggers | Switch wired to GND instead of 3.3 V | MixGo expects pressed = 3.3 V. |
 | Phantom or double presses | Long cable, weak pull-down, contact bounce | Add a 10 kΩ pull-down, shorten or shield cables. |
-| Mute toggles twice per press | Contact bounce | As above, or replace the switch. |
+| Mute toggles twice per press | Contact bounce longer than MixGo's debounce (a level must be stable for 30 ms) | Check with `--log-level debug`: two `set mute` lines per press. Add a 100 nF capacitor across the switch, or replace the switch. |
 | LED always on | LED on GPIO 0–8 during boot, or wired GPIO → LED → 3.3 V | Move to GPIO 9–27, wire the cathode to GND. |
 | LED never lights | LED reversed | Long leg towards the resistor and GPIO. |
 | LED very dim | Resistor too large, or blue/white LED with 330 Ω | Use the resistor table above. |

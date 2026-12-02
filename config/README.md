@@ -206,9 +206,9 @@ scene recall. What can be read depends on the mixer:
 | QU | `mute_group` | no (see the note below) | "Get System State" once per connection; reads the mute changes the Qu sends by itself. |
 
 After a button press the LED and the `toggle` state change immediately. For
-one second MixGo ignores what the mixer reports for that target - answers to
-queries sent before the mixer applied the command still carry the old state -
-and then reads the target back.
+one second MixGo ignores what the mixer reports for that target - the answer
+to a poll that was in flight when the button was pressed still carries the old
+state - and then reads the target back.
 
 For the delay tempo, the `tap_delay` LED blinks at the tempo the mixer
 reports - from start-up on, and again when the delay time is changed on the

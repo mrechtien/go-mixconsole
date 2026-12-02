@@ -79,7 +79,28 @@ func (s *Source) Run(ctx context.Context, emit func(input.Event)) error {
 	return nil
 }
 
-func (s *Source) listen(ctx context.Context, pin gpio.PinIO, control uint8, emit func(input.Event)) {
+const (
+	// debounce is how long a level must stay unchanged before it counts.
+	// Mechanical (foot) switches bounce for several milliseconds when they
+	// close and open; a shorter time turned the bounce on release into a
+	// second press, which made toggle bindings flip back.
+	debounce = 30 * time.Millisecond
+	// maxSettle gives up waiting for a stable level on a noisy contact.
+	maxSettle = 300 * time.Millisecond
+	// samplePeriod is the polling interval while debouncing.
+	samplePeriod = 2 * time.Millisecond
+	// edgeTimeout bounds each wait for an edge, so a cancelled context is
+	// noticed.
+	edgeTimeout = 100 * time.Millisecond
+)
+
+// edgePin is the part of gpio.PinIO used for listening.
+type edgePin interface {
+	WaitForEdge(timeout time.Duration) bool
+	Read() gpio.Level
+}
+
+func (s *Source) listen(ctx context.Context, pin edgePin, control uint8, emit func(input.Event)) {
 	last := gpio.Level(false) // pull-down
 	for {
 		select {
@@ -88,19 +109,12 @@ func (s *Source) listen(ctx context.Context, pin gpio.PinIO, control uint8, emit
 		default:
 		}
 
-		// A finite timeout makes it possible to notice a cancelled context.
-		if !pin.WaitForEdge(100 * time.Millisecond) {
+		if !pin.WaitForEdge(edgeTimeout) {
 			continue
 		}
-		state := pin.Read()
+		state, at := stableLevel(pin)
 		if state == last {
-			continue
-		}
-		// Simple debounce for mechanical contacts.
-		time.Sleep(5 * time.Millisecond)
-		stable := pin.Read()
-		if stable != state {
-			last = stable
+			// Bounce, or edges queued while debouncing.
 			continue
 		}
 		last = state
@@ -112,9 +126,26 @@ func (s *Source) listen(ctx context.Context, pin gpio.PinIO, control uint8, emit
 		emit(input.Event{
 			Key:   input.Key{Channel: s.opts.Channel, Control: control},
 			Value: value,
-			At:    time.Now(),
+			At:    at,
 		})
 	}
+}
+
+// stableLevel samples the pin until its level has not changed for debounce,
+// at most maxSettle, and returns that level and when it was reached (used as
+// event time, so the debounce delay does not distort tap tempo intervals).
+func stableLevel(pin edgePin) (gpio.Level, time.Time) {
+	level := pin.Read()
+	start := time.Now()
+	stableSince := start
+	for time.Since(stableSince) < debounce && time.Since(start) < maxSettle {
+		time.Sleep(samplePeriod)
+		if current := pin.Read(); current != level {
+			level = current
+			stableSince = time.Now()
+		}
+	}
+	return level, stableSince
 }
 
 // Close is a no-op. Pins are halted when Run returns.

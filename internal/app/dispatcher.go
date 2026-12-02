@@ -22,11 +22,9 @@ const tempoTolerance = 2 * time.Millisecond
 
 const (
 	// settleTime is how long state reports for a target are ignored after a
-	// local command. Answers to queries sent before the command (a poll) or
-	// right after it may still carry the previous state, because the mixer
-	// can answer before it has applied the command. Without the window such
-	// a stale answer would override the new state, and the next toggle press
-	// would re-send the state the mixer already has.
+	// local command. The answer to a poll that was in flight when the button
+	// was pressed still carries the previous state; without the window it
+	// would override the new state until the next poll.
 	settleTime = time.Second
 	// readBackTimeout bounds the query at the end of the settle window.
 	readBackTimeout = 2 * time.Second

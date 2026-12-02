@@ -247,7 +247,7 @@ reachable, MixGo keeps retrying and logs once
 | Action | LED |
 |--------|-----|
 | `mute_channel`, `mute_group` | On while muted. Updated after a command was sent successfully and whenever the mixer reports a change. All bindings on the same target share the state. |
-| `tap_delay` | Short flash (40 ms) on each tap. After two taps it flashes on every beat of the measured tempo. X Air: blinks at the mixer's delay time from start-up and follows changes made on the mixer. |
+| `tap_delay` | Short flash (40 ms) on each tap. After two taps it flashes on every beat of the measured tempo, half a beat after the taps - in step with the CQ's own tap LED. X Air: blinks at the mixer's delay time from start-up and follows changes made on the mixer. |
 | bootstrap profile | On while MixGo waits for a selection. After the selection only the selected profile's LED is used: it blinks slowly (0.5 s on/off) while the profile is loading (mixer, Wi-Fi, input, display) and goes off when the controls are live. |
 | start-up failure | All profile and binding LEDs blink together, fast (0.125 s on/off), for 10 s; then MixGo exits with the error, and the systemd service restarts it. Covers a failed network or mixer connection, an unavailable GPIO pin and similar. |
 

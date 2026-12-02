@@ -177,7 +177,7 @@ func (d *Dispatcher) handleTap(ctx context.Context, binding config.Binding, key 
 	if ready && interval > 0 {
 		target, _ := stateTarget(binding)
 		d.tempos[target] = interval
-		d.startBlinkers(target, interval)
+		d.startBlinkers(target, interval, ev.At)
 		d.settle(ctx, target)
 	}
 }
@@ -239,7 +239,8 @@ func (d *Dispatcher) Apply(update mixer.Update) {
 		}
 		d.tempos[target] = update.Tempo
 		d.logChange(known, target, "tempo", update.Tempo)
-		d.startBlinkers(target, update.Tempo)
+		// Reported by the mixer: no tap to align to.
+		d.startBlinkers(target, update.Tempo, time.Time{})
 	}
 }
 
@@ -284,10 +285,10 @@ func (d *Dispatcher) setLEDs(target mixer.Target, on bool) {
 
 // startBlinkers (re)starts the LED blinkers of all tap delay bindings for
 // target. d.mu must be held.
-func (d *Dispatcher) startBlinkers(target mixer.Target, interval time.Duration) {
+func (d *Dispatcher) startBlinkers(target mixer.Target, interval time.Duration, anchor time.Time) {
 	for _, key := range d.byTarget[target] {
 		if blinker := d.blinkers[key]; blinker != nil {
-			blinker.Start(interval)
+			blinker.Start(interval, anchor)
 		}
 	}
 }

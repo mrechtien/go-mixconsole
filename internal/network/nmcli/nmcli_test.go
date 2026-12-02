@@ -11,10 +11,12 @@ import (
 
 // fakeRunner answers "device wifi list" with list and records all calls.
 type fakeRunner struct {
-	list       string
-	listErr    error
-	connectErr error
-	calls      [][]string
+	list      string
+	listErr   error
+	upErr     error
+	addErr    error
+	deleteErr error
+	calls     [][]string
 }
 
 func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -24,13 +26,32 @@ func (f *fakeRunner) run(_ context.Context, name string, args ...string) ([]byte
 	switch {
 	case strings.Contains(joined, "wifi list"):
 		return []byte(f.list), f.listErr
-	case strings.Contains(joined, "wifi connect"):
-		if f.connectErr != nil {
-			return []byte("Error: No network with SSID 'DOTQ' found."), f.connectErr
+	case strings.Contains(joined, "connection delete"):
+		if f.deleteErr != nil {
+			return []byte("Error: unknown connection 'mixgo-DOTQ'."), f.deleteErr
 		}
-		return []byte("Device 'wlan0' successfully activated."), nil
+		return []byte("Connection 'mixgo-DOTQ' successfully deleted."), nil
+	case strings.Contains(joined, "connection add"):
+		if f.addErr != nil {
+			return []byte("Error: invalid property"), f.addErr
+		}
+		return []byte("Connection 'mixgo-DOTQ' successfully added."), nil
+	case strings.Contains(joined, "connection up"):
+		if f.upErr != nil {
+			return []byte("Error: Connection activation failed: The Wi-Fi network could not be found."), f.upErr
+		}
+		return []byte("Connection successfully activated."), nil
 	}
 	return nil, errors.New("unexpected command")
+}
+
+// commands returns the recorded calls joined by "|" per argument.
+func (f *fakeRunner) commands() []string {
+	out := make([]string, len(f.calls))
+	for i, call := range f.calls {
+		out[i] = strings.Join(call, "|")
+	}
+	return out
 }
 
 func TestConnectSkipsActiveNetwork(t *testing.T) {
@@ -49,51 +70,79 @@ func TestConnectSkipsActiveNetwork(t *testing.T) {
 	}
 }
 
-func TestConnect(t *testing.T) {
-	runner := &fakeRunner{list: "yes:Home\nno:DOTQ\n"}
+func TestConnectCreatesExplicitProfile(t *testing.T) {
+	runner := &fakeRunner{list: "yes:Home\nno:DOTQ\n", deleteErr: errors.New("exit status 10")}
 	c := newWithRunner(true, runner.run, nil)
 
 	wifi := network.Wifi{SSID: "DOTQ", Password: "it's: secret", Hidden: true, Interface: "wlan0"}
 	if err := c.Connect(context.Background(), wifi); err != nil {
 		t.Fatalf("Connect() error = %v", err)
 	}
-	if len(runner.calls) != 2 {
-		t.Fatalf("calls = %v, want list and connect", runner.calls)
+	// Arguments are passed as they are (no shell), through sudo -n; the
+	// security settings are explicit, nothing is derived from scans.
+	want := []string{
+		"sudo|-n|nmcli|-t|-f|ACTIVE,SSID|device|wifi|list|--rescan|no|ifname|wlan0",
+		"sudo|-n|nmcli|connection|delete|id|mixgo-DOTQ",
+		"sudo|-n|nmcli|connection|add|type|wifi|con-name|mixgo-DOTQ|ifname|wlan0|ssid|DOTQ|connection.autoconnect|yes|" +
+			"802-11-wireless.hidden|yes|wifi-sec.key-mgmt|wpa-psk|wifi-sec.psk|it's: secret",
+		"sudo|-n|nmcli|--wait|30|connection|up|id|mixgo-DOTQ|ifname|wlan0",
 	}
-	// Arguments are passed as they are (no shell), through sudo -n.
-	want := []string{"sudo", "-n", "nmcli", "--wait", "30", "device", "wifi", "connect", "DOTQ",
-		"password", "it's: secret", "ifname", "wlan0", "hidden", "yes"}
-	if got := runner.calls[1]; strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("command = %q, want %q", got, want)
-	}
-	if got := strings.Join(runner.calls[0], " "); !strings.HasSuffix(got, "ifname wlan0") {
-		t.Fatalf("list command = %q, want ifname", got)
+	if got := runner.commands(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("commands =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-func TestConnectOpenNetworkAndListFailure(t *testing.T) {
+func TestConnectOpenNetwork(t *testing.T) {
 	runner := &fakeRunner{listErr: errors.New("exit status 8")}
 	c := newWithRunner(false, runner.run, nil)
 
 	if err := c.Connect(context.Background(), network.Wifi{SSID: "Stage"}); err != nil {
 		t.Fatalf("Connect() error = %v", err)
 	}
-	got := strings.Join(runner.calls[len(runner.calls)-1], " ")
-	if got != "nmcli --wait 30 device wifi connect Stage" {
-		t.Fatalf("command = %q", got)
+	add := runner.commands()[2]
+	if add != "nmcli|connection|add|type|wifi|con-name|mixgo-Stage|ifname|*|ssid|Stage|connection.autoconnect|yes" {
+		t.Fatalf("add command = %q, want open network without security settings", add)
 	}
 }
 
-func TestConnectError(t *testing.T) {
-	runner := &fakeRunner{connectErr: errors.New("exit status 10")}
+func TestConnectRetryOnlyActivates(t *testing.T) {
+	runner := &fakeRunner{upErr: errors.New("exit status 4")}
 	c := newWithRunner(false, runner.run, nil)
+	wifi := network.Wifi{SSID: "DOTQ", Password: "secret123"}
 
-	err := c.Connect(context.Background(), network.Wifi{SSID: "DOTQ", Password: "secret123"})
-	if err == nil || !strings.Contains(err.Error(), "No network with SSID") {
+	err := c.Connect(context.Background(), wifi)
+	if err == nil || !strings.Contains(err.Error(), "could not be found") {
 		t.Fatalf("error = %v, want nmcli output", err)
 	}
 	if strings.Contains(err.Error(), "secret123") {
 		t.Fatal("error must not contain the password")
+	}
+
+	runner.calls = nil
+	runner.upErr = nil
+	if err := c.Connect(context.Background(), wifi); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	for _, cmd := range runner.commands() {
+		if strings.Contains(cmd, "connection|add") || strings.Contains(cmd, "connection|delete") {
+			t.Fatalf("retry recreated the profile: %v", runner.commands())
+		}
+	}
+}
+
+func TestConnectProfileError(t *testing.T) {
+	runner := &fakeRunner{addErr: errors.New("exit status 2")}
+	c := newWithRunner(false, runner.run, nil)
+	wifi := network.Wifi{SSID: "DOTQ", Password: "secret123"}
+
+	err := c.Connect(context.Background(), wifi)
+	if err == nil || !strings.Contains(err.Error(), "create wifi connection") || strings.Contains(err.Error(), "secret123") {
+		t.Fatalf("error = %v, want create error without password", err)
+	}
+	// Not marked as configured: the next attempt tries again.
+	runner.addErr = nil
+	if err := c.Connect(context.Background(), wifi); err != nil {
+		t.Fatalf("Connect() error = %v", err)
 	}
 }
 

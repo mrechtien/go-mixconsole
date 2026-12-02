@@ -134,9 +134,13 @@ Wi-Fi on stage, depending on the profile selected at start-up.
 
 What happens at start-up:
 
-1. If the network is not the active one, MixGo runs
-   `nmcli device wifi connect <ssid> password <password>` (reusing the saved
-   connection for the SSID, or creating it).
+1. If the network is not the active one, MixGo (re)creates the
+   NetworkManager connection `mixgo-<ssid>` once per start, with the security
+   settings given explicitly (WPA/WPA2 personal with a password, none
+   without), and activates it: `nmcli connection up id mixgo-<ssid>`. Later
+   attempts only activate it. It is set to autoconnect, so NetworkManager also
+   uses it by itself; list or remove such connections with
+   `nmcli connection show` / `nmcli connection delete id mixgo-<ssid>`.
 2. It checks that the mixer answers: CQ and QU accept the MIDI/TCP
    connection (which MixGo then keeps), X Air answers an OSC `/info` request.
 3. Until both succeed it retries every 3 s (log: `network not ready,
@@ -315,7 +319,9 @@ not offered - its LED stays off. Without any usable profile MixGo starts the
 | `output.address: must be host:port` | Include the port, e.g. `192.168.1.50:51325`. |
 | `output.poll_interval must be "off" or at least 100ms` | Use e.g. `5s`, or `off` to disable polling. |
 | `network.password must be 8 to 64 characters long` | WPA passphrases have 8–63 characters (64 hex digits for a raw key). Omit `password` for open networks. |
-| `network not ready, retrying ... No network with SSID` | Wrong SSID, network out of range, or a hidden network without `hidden: true`. |
+| `network not ready, retrying ... The Wi-Fi network could not be found` | Wrong SSID, network out of range or not up yet (MixGo keeps retrying), or a hidden network without `hidden: true`. |
+| `802-11-wireless-security.key-mgmt: property is missing` | Only with MixGo versions before the `mixgo-<ssid>` connections: nmcli could not derive the security type. Update MixGo; optionally remove the broken connection: `nmcli connection delete id <ssid>`. |
+| `Secrets were required, but not provided` | Wrong password, or the network uses WPA3 only (not supported, switch the access point to WPA2 or WPA2/WPA3 mixed). |
 | `network not ready, retrying ... Not authorized to control networking` | Set `sudo: true` or allow the user to manage NetworkManager. |
 | `network not ready, retrying ... mixer not reachable` | Wi-Fi is up but the mixer does not answer: check `output.address`, and for CQ/QU that no other client holds the single MIDI/TCP connection. |
 

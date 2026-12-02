@@ -13,17 +13,27 @@ import (
 	"github.com/mrechtien/mixgo/internal/network"
 )
 
-// connectWaitSeconds is how long nmcli waits for the connection to activate.
-const connectWaitSeconds = "30"
+const (
+	// connectWaitSeconds is how long nmcli waits for the connection to
+	// activate.
+	connectWaitSeconds = "30"
+	// profilePrefix names the connection profiles MixGo manages, keeping
+	// them apart from profiles created by hand or by the desktop.
+	profilePrefix = "mixgo-"
+)
 
 // Runner executes a command and returns its combined output.
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
-// Client implements network.Connector with nmcli.
+// Client implements network.Connector with nmcli. It is not safe for
+// concurrent use.
 type Client struct {
 	sudo bool
 	run  Runner
 	log  *slog.Logger
+	// configured lists the profiles (re)created by this process; they are
+	// only activated on later attempts.
+	configured map[string]bool
 }
 
 var _ network.Connector = (*Client)(nil)
@@ -38,12 +48,22 @@ func newWithRunner(sudo bool, run Runner, log *slog.Logger) *Client {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Client{sudo: sudo, run: run, log: log.With("component", "network/nmcli")}
+	return &Client{
+		sudo:       sudo,
+		run:        run,
+		log:        log.With("component", "network/nmcli"),
+		configured: map[string]bool{},
+	}
 }
 
 // Connect activates the Wi-Fi network unless it is already the active one.
-// "nmcli device wifi connect" reuses a saved connection for the SSID or
-// creates one.
+//
+// It uses a connection profile named "mixgo-<ssid>" with the security
+// settings given explicitly. "nmcli device wifi connect" derives them from
+// scan results instead, and fails with "802-11-wireless-security.key-mgmt:
+// property is missing" when the network is not visible (yet) or a saved
+// profile lacks them. The profile is recreated once per process, so changed
+// settings apply; later attempts only activate it.
 func (c *Client) Connect(ctx context.Context, wifi network.Wifi) error {
 	active, err := c.activeSSID(ctx, wifi.Interface)
 	if err != nil {
@@ -53,22 +73,48 @@ func (c *Client) Connect(ctx context.Context, wifi network.Wifi) error {
 		return nil
 	}
 
-	args := []string{"--wait", connectWaitSeconds, "device", "wifi", "connect", wifi.SSID}
-	if wifi.Password != "" {
-		args = append(args, "password", wifi.Password)
+	name := profilePrefix + wifi.SSID
+	if !c.configured[name] {
+		if err := c.createProfile(ctx, name, wifi); err != nil {
+			return err
+		}
+		c.configured[name] = true
 	}
+
+	args := []string{"--wait", connectWaitSeconds, "connection", "up", "id", name}
 	if wifi.Interface != "" {
 		args = append(args, "ifname", wifi.Interface)
 	}
-	if wifi.Hidden {
-		args = append(args, "hidden", "yes")
-	}
 	c.log.Info("connecting to wifi", "ssid", wifi.SSID, "previous", active)
-	// The arguments contain the password: never log them.
 	if out, err := c.nmcli(ctx, args...); err != nil {
 		return fmt.Errorf("connect to wifi %q: %w: %s", wifi.SSID, err, strings.TrimSpace(string(out)))
 	}
 	c.log.Info("connected to wifi", "ssid", wifi.SSID)
+	return nil
+}
+
+// createProfile replaces the connection profile name with one for wifi.
+func (c *Client) createProfile(ctx context.Context, name string, wifi network.Wifi) error {
+	// Fails when the profile does not exist yet, which is fine.
+	_, _ = c.nmcli(ctx, "connection", "delete", "id", name)
+
+	iface := wifi.Interface
+	if iface == "" {
+		iface = "*"
+	}
+	args := []string{"connection", "add", "type", "wifi", "con-name", name, "ifname", iface,
+		"ssid", wifi.SSID, "connection.autoconnect", "yes"}
+	if wifi.Hidden {
+		args = append(args, "802-11-wireless.hidden", "yes")
+	}
+	if wifi.Password != "" {
+		args = append(args, "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", wifi.Password)
+	}
+	// The arguments contain the password: never log them.
+	if out, err := c.nmcli(ctx, args...); err != nil {
+		return fmt.Errorf("create wifi connection %q: %w: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	c.log.Info("created wifi connection", "name", name, "ssid", wifi.SSID, "hidden", wifi.Hidden, "secured", wifi.Password != "")
 	return nil
 }
 

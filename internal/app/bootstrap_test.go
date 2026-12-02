@@ -99,9 +99,23 @@ func testBootstrap(timeout time.Duration, def string) config.Bootstrap {
 
 func testSelector(boot config.Bootstrap, src input.Source, panel *recordingPanel) *profileSelector {
 	s := newProfileSelector(boot, src, panel, testLogger())
-	s.blinkPhase = time.Millisecond
 	s.releaseTimeout = time.Second
 	return s
+}
+
+// configOf returns the configuration path of a selection.
+func configOf(sel selection, err error) (string, error) { return sel.config, err }
+
+// onlyOn reports whether exactly the given LED is on.
+func (p *recordingPanel) onlyOn(pin uint8) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for led, on := range p.state {
+		if on != (led == pin) {
+			return false
+		}
+	}
+	return p.state[pin]
 }
 
 func press(control, value uint8) input.Event {
@@ -128,23 +142,20 @@ func TestSelectProfileShowsProfilesAndConfirmsSelection(t *testing.T) {
 		return nil
 	}}
 
-	got, err := testSelector(testBootstrap(time.Second, "a.yml"), src, panel).Run(context.Background())
+	got, err := configOf(testSelector(testBootstrap(time.Second, "a.yml"), src, panel).Run(context.Background()))
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if got != "b.yml" {
 		t.Fatalf("config = %q, want b.yml", got)
 	}
-	// LED A: on while waiting, then off. LED B: on while waiting, then
-	// three confirmation blinks.
+	// LED A: on while waiting, then off. LED B (selected) stays on for the
+	// loading state shown by the caller.
 	if n := panel.switchedOn(ledA); n != 1 {
 		t.Errorf("LED A switched on %d times, want 1", n)
 	}
-	if n := panel.switchedOn(ledB); n != 1+confirmBlinks {
-		t.Errorf("LED B switched on %d times, want %d", n, 1+confirmBlinks)
-	}
-	if panel.anyOn() {
-		t.Error("all LEDs must be off after the selection")
+	if !panel.onlyOn(ledB) {
+		t.Errorf("LEDs = %v, want only the selected LED B on", panel.state)
 	}
 }
 
@@ -164,7 +175,7 @@ func TestSelectProfileWaitsForRelease(t *testing.T) {
 	}}
 
 	s := testSelector(testBootstrap(time.Second, ""), src, panel)
-	got, err := s.Run(context.Background())
+	got, err := configOf(s.Run(context.Background()))
 	if err != nil || got != "a.yml" {
 		t.Fatalf("Run() = %q, %v; want a.yml", got, err)
 	}
@@ -185,7 +196,7 @@ func TestSelectProfileReleaseTimeout(t *testing.T) {
 	s.releaseTimeout = 20 * time.Millisecond
 
 	start := time.Now()
-	got, err := s.Run(context.Background())
+	got, err := configOf(s.Run(context.Background()))
 	if err != nil || got != "a.yml" {
 		t.Fatalf("Run() = %q, %v; want a.yml", got, err)
 	}
@@ -201,19 +212,16 @@ func TestSelectProfileDefaultOnTimeout(t *testing.T) {
 		return nil
 	}}
 
-	got, err := testSelector(testBootstrap(10*time.Millisecond, "b.yml"), src, panel).Run(context.Background())
+	got, err := configOf(testSelector(testBootstrap(10*time.Millisecond, "b.yml"), src, panel).Run(context.Background()))
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	if got != "b.yml" {
 		t.Fatalf("config = %q, want default b.yml", got)
 	}
-	// The default is profile B, so its LED confirms the choice.
-	if n := panel.switchedOn(ledB); n != 1+confirmBlinks {
-		t.Errorf("LED B switched on %d times, want %d", n, 1+confirmBlinks)
-	}
-	if panel.anyOn() {
-		t.Error("all LEDs must be off after the selection")
+	// The default is profile B, so its LED stays on for the loading state.
+	if !panel.onlyOn(ledB) {
+		t.Errorf("LEDs = %v, want only LED B on", panel.state)
 	}
 }
 
@@ -223,7 +231,7 @@ func TestSelectProfileDefaultOutsideProfiles(t *testing.T) {
 		<-ctx.Done()
 		return nil
 	}}
-	got, err := testSelector(testBootstrap(10*time.Millisecond, "other.yml"), src, panel).Run(context.Background())
+	got, err := configOf(testSelector(testBootstrap(10*time.Millisecond, "other.yml"), src, panel).Run(context.Background()))
 	if err != nil || got != "other.yml" {
 		t.Fatalf("Run() = %q, %v; want other.yml", got, err)
 	}
@@ -252,7 +260,7 @@ func TestSelectProfileSourceEndsEarly(t *testing.T) {
 	// A source that stops without error leaves the timeout as the only way
 	// to select a profile.
 	src := &fakeSource{run: func(context.Context, func(input.Event)) error { return nil }}
-	got, err := testSelector(testBootstrap(10*time.Millisecond, "a.yml"), src, &recordingPanel{}).Run(context.Background())
+	got, err := configOf(testSelector(testBootstrap(10*time.Millisecond, "a.yml"), src, &recordingPanel{}).Run(context.Background()))
 	if err != nil || got != "a.yml" {
 		t.Fatalf("Run() = %q, %v; want default a.yml", got, err)
 	}

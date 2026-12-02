@@ -52,17 +52,18 @@ mixgo --config <file>          mixgo  (no --config)
         │                     1. load bootstrap.yml, check every profile
         │                     2. open bootstrap input + display
         │                     3. LEDs of all profiles on, wait (timeout, e.g. 30s)
-        │                       ├─ switch pressed ──► other LEDs off, LED of the
-        │                       │                     profile blinks 3x, wait for
+        │                       ├─ switch pressed ──► other LEDs off, wait for
         │                       │                     the switch to be released
-        │                       └─ timeout ─────────► "default" profile (its LED
-        │                                             blinks if it is a profile)
-        │                     close bootstrap input + display
+        │                       └─ timeout ─────────► "default" profile
+        │                     close bootstrap input
         ▼                              ▼
   load runtime configuration ◄─────────┘
-        │
-  open input + display of that configuration,
-  connect to mixer, start listening to controls
+        │   the profile's LED blinks slowly (0.5 s) while loading:
+        │   create mixer, join Wi-Fi + wait for the mixer, open input + display
+        ├─ ready ──► LEDs show the bindings, start listening to controls
+        └─ failed ─► all profile and binding LEDs blink fast (0.125 s) for
+                     10 s, then MixGo exits with the error (the systemd
+                     service restarts it: back to the profile selection)
 ```
 
 `--config` (or a positional file argument) skips the bootstrap step - unless
@@ -130,7 +131,7 @@ Wi-Fi on stage, depending on the profile selected at start-up.
 | `hidden` | no | `true` / `false` (default) | Set for networks that do not broadcast their SSID. |
 | `interface` | no | e.g. `wlan0` | Wi-Fi device; default: chosen by NetworkManager. |
 | `sudo` | no | `true` / `false` (default) | Run `nmcli` as `sudo -n nmcli` if the MixGo user may not change networks (`Not authorized to control networking`). Needs password-less sudo, the default for the Raspberry Pi OS user. Likely needed when MixGo runs as the systemd user service (`resources/mixgo.service`): without a login session NetworkManager often refuses changes. |
-| `timeout` | no | Go duration, e.g. `2m` | Give up and exit with an error after this time (systemd then restarts MixGo). Default: wait until it works. |
+| `timeout` | no | Go duration, e.g. `2m` | Give up after this time: all LEDs blink fast, then MixGo exits with an error (systemd then restarts it). Default `60s`. |
 
 What happens at start-up:
 
@@ -144,7 +145,8 @@ What happens at start-up:
 2. It checks that the mixer answers: CQ and QU accept the MIDI/TCP
    connection (which MixGo then keeps), X Air answers an OSC `/info` request.
 3. Until both succeed it retries every 3 s (log: `network not ready,
-   retrying`), then logs `network ready` and starts.
+   retrying`), then logs `network ready` and starts. Meanwhile the selected
+   profile's LED blinks slowly; after `timeout` all LEDs blink fast.
 
 The password is stored in plain text in the configuration file: keep it out
 of version control, and restrict access (`chmod 600 config/<file>.yml`).
@@ -246,7 +248,8 @@ reachable, MixGo keeps retrying and logs once
 |--------|-----|
 | `mute_channel`, `mute_group` | On while muted. Updated after a command was sent successfully and whenever the mixer reports a change. All bindings on the same target share the state. |
 | `tap_delay` | Short flash (40 ms) on each tap. After two taps it flashes on every beat of the measured tempo. X Air: blinks at the mixer's delay time from start-up and follows changes made on the mixer. |
-| bootstrap profile | On while MixGo waits for a selection. After the selection all are switched off and the selected profile's LED blinks three times. |
+| bootstrap profile | On while MixGo waits for a selection. After the selection only the selected profile's LED is used: it blinks slowly (0.5 s on/off) while the profile is loading (mixer, Wi-Fi, input, display) and goes off when the controls are live. |
+| start-up failure | All profile and binding LEDs blink together, fast (0.125 s on/off), for 10 s; then MixGo exits with the error, and the systemd service restarts it. Covers a failed network or mixer connection, an unavailable GPIO pin and similar. |
 
 ## Bootstrap configuration format
 

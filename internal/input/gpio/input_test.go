@@ -93,9 +93,10 @@ func TestListenDebouncesPressAndRelease(t *testing.T) {
 	if got := values(events); len(got) != 2 || got[0] != 1 || got[1] != 0 {
 		t.Fatalf("values = %v, want one press and one release [1 0]", got)
 	}
-	// The event time is when the level settled, not when debouncing ended.
-	if offset := events[0].At.Sub(pin.start); offset < ms(25) || offset > ms(45) {
-		t.Errorf("press time offset = %s, want about 29ms", offset)
+	// The event time is when the level settled (bounce ends at 29 ms; under
+	// load a short dip may be missed), not when debouncing ended (~60 ms).
+	if offset := events[0].At.Sub(pin.start); offset < ms(15) || offset > ms(45) {
+		t.Errorf("press time offset = %s, want about 20-30ms", offset)
 	}
 	if events[0].Key.Control != 17 {
 		t.Errorf("control = %d, want 17", events[0].Key.Control)

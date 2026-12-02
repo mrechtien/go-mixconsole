@@ -14,10 +14,6 @@ import (
 
 const (
 	defaultSelectTimeout = 30 * time.Second
-	// confirmBlinks and confirmBlinkPhase define the LED feedback for the
-	// selected profile (on/off phases).
-	confirmBlinks     = 3
-	confirmBlinkPhase = 150 * time.Millisecond
 	// releaseTimeout caps how long MixGo waits for the selection control to
 	// be released before handing over to the runtime configuration.
 	releaseTimeout = 3 * time.Second
@@ -25,25 +21,29 @@ const (
 )
 
 // selectProfile runs the bootstrap phase: it opens the bootstrap input and
-// display, lets the user pick a profile and returns the path of its runtime
-// configuration. The bootstrap hardware is closed before it returns, so the
-// runtime configuration can open its own.
-func selectProfile(ctx context.Context, boot config.Bootstrap, log *slog.Logger) (string, error) {
+// display and lets the user pick a profile. The input is closed before it
+// returns; the display stays open (returned in the selection) so it can show
+// the loading state of the profile. On error everything is closed.
+func selectProfile(ctx context.Context, boot config.Bootstrap, log *slog.Logger) (selection, display.Panel, error) {
 	// Step 2: configure input and display from the bootstrap configuration.
 	src, err := newInput(boot.Input, controlsForProfiles(boot.Profiles), log)
 	if err != nil {
-		return "", fmt.Errorf("bootstrap input: %w", err)
+		return selection{}, nil, fmt.Errorf("bootstrap input: %w", err)
 	}
 	defer src.Close()
 
 	panel, err := newPanel(boot.Display, log)
 	if err != nil {
-		return "", fmt.Errorf("bootstrap display: %w", err)
+		return selection{}, nil, fmt.Errorf("bootstrap display: %w", err)
 	}
-	defer panel.Close()
 
 	// Step 3: offer the profiles and wait for a selection.
-	return newProfileSelector(boot, src, panel, log).Run(ctx)
+	sel, err := newProfileSelector(boot, src, panel, log).Run(ctx)
+	if err != nil {
+		_ = panel.Close()
+		return selection{}, nil, err
+	}
+	return sel, panel, nil
 }
 
 // profileSelector implements the profile selection on already opened
@@ -56,9 +56,7 @@ type profileSelector struct {
 	keys    map[input.Key]config.Profile
 	timeout time.Duration
 
-	// Timings, overridable in tests.
-	blinks         int
-	blinkPhase     time.Duration
+	// releaseTimeout is overridable in tests.
 	releaseTimeout time.Duration
 }
 
@@ -77,8 +75,6 @@ func newProfileSelector(boot config.Bootstrap, src input.Source, panel display.P
 		log:            log.With("component", "bootstrap"),
 		keys:           keys,
 		timeout:        boot.Timeout.Or(defaultSelectTimeout),
-		blinks:         confirmBlinks,
-		blinkPhase:     confirmBlinkPhase,
 		releaseTimeout: releaseTimeout,
 	}
 }
@@ -94,9 +90,10 @@ type selection struct {
 }
 
 // Run lights the LED of every profile, waits for a profile control to be
-// pressed or for the timeout (selecting the default profile), confirms the
-// choice on the LEDs and returns the selected configuration path.
-func (s *profileSelector) Run(ctx context.Context) (string, error) {
+// pressed or for the timeout (selecting the default profile), switches the
+// LEDs of the other profiles off and returns the selection. The selected
+// profile's LED is left on; the caller shows the loading state with it.
+func (s *profileSelector) Run(ctx context.Context) (selection, error) {
 	// The input runs for the whole selection, including the confirmation,
 	// so the release of the selection control is consumed here and does
 	// not reach the runtime configuration.
@@ -122,12 +119,13 @@ func (s *profileSelector) Run(ctx context.Context) (string, error) {
 	sel, err := s.wait(ctx, events, &inputDone)
 	if err != nil {
 		s.setAll(false)
-		return "", err
+		return selection{}, err
 	}
 	if err := s.confirm(ctx, sel, events, &inputDone); err != nil {
-		return "", err
+		s.setAll(false)
+		return selection{}, err
 	}
-	return sel.config, nil
+	return sel, nil
 }
 
 // showProfiles switches the LEDs of all profiles on to show which controls
@@ -173,59 +171,38 @@ func (s *profileSelector) wait(ctx context.Context, events <-chan input.Event, i
 	}
 }
 
-// confirm switches all other LEDs off, blinks the LED of the selected
-// profile and - if the profile was selected by a press - waits for the
-// control to be released, at most releaseTimeout.
+// confirm leaves only the LED of the selected profile on and - if the
+// profile was selected by a press - waits for the control to be released,
+// at most releaseTimeout.
 func (s *profileSelector) confirm(ctx context.Context, sel selection, events <-chan input.Event, inputDone *chan error) error {
 	s.setAll(false)
-
-	var led *uint8
 	if sel.profile != nil {
-		led = sel.profile.LED
+		s.setLED(sel.profile.LED, true)
 	}
-	// Remaining on/off phases of the blink; the first phase starts now.
-	phases := 0
-	if led != nil {
-		phases = 2 * s.blinks
-		s.setLED(led, true)
+	if !sel.byPress {
+		return nil
 	}
-	needRelease := sel.byPress
-	var releaseKey input.Key
-	if needRelease {
-		releaseKey = input.Key{Channel: s.boot.Input.Channel, Control: sel.profile.Control}
-	}
-
-	ticker := time.NewTicker(s.blinkPhase)
-	defer ticker.Stop()
+	releaseKey := input.Key{Channel: s.boot.Input.Channel, Control: sel.profile.Control}
 	deadline := time.NewTimer(s.releaseTimeout)
 	defer deadline.Stop()
 
-	for phases > 0 || needRelease {
+	for {
 		select {
 		case <-ctx.Done():
-			s.setLED(led, false)
 			return ctx.Err()
-		case <-ticker.C:
-			if phases > 0 {
-				phases--
-				s.setLED(led, phases > 0 && phases%2 == 0)
-			}
 		case ev := <-events:
-			if needRelease && ev.Key == releaseKey && ev.Value != sel.profile.OnValue {
-				needRelease = false
+			if ev.Key == releaseKey && ev.Value != sel.profile.OnValue {
+				return nil
 			}
 		case <-*inputDone:
 			// The source stopped; no release can arrive any more.
 			*inputDone = nil
-			needRelease = false
+			return nil
 		case <-deadline.C:
-			if needRelease {
-				s.log.Warn("profile control still pressed, continuing", "control", sel.profile.Control)
-			}
-			needRelease = false
+			s.log.Warn("profile control still pressed, continuing", "control", sel.profile.Control)
+			return nil
 		}
 	}
-	return nil
 }
 
 // profileFor returns the profile using path, or nil.

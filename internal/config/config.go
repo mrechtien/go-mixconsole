@@ -138,7 +138,7 @@ type Network struct {
 	// Sudo runs nmcli through "sudo -n" for users without NetworkManager
 	// permissions.
 	Sudo bool `yaml:"sudo,omitempty"`
-	// Timeout limits the wait for network and mixer; zero waits forever.
+	// Timeout limits the wait for network and mixer; default 60s.
 	Timeout Duration `yaml:"timeout,omitempty"`
 }
 

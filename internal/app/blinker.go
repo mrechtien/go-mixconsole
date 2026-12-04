@@ -13,11 +13,6 @@ import (
 // every beat while blinking at the tempo.
 const tapFlash = 40 * time.Millisecond
 
-// tapBeatPhase shifts the blink beats against the last tap, as a fraction of
-// the interval. The CQ's own tap LED was observed to flash half an interval
-// after the taps, so MixGo's LED does the same to stay aligned with it.
-const tapBeatPhase = 0.5
-
 // flashFor returns the LED on-time for a blink interval: tapFlash, but at
 // most a quarter of the interval, so the LED is visibly off between beats.
 func flashFor(interval time.Duration) time.Duration {
@@ -43,14 +38,10 @@ func newBlinker(panel display.Panel, pin uint8, log *slog.Logger) *blinker {
 	return &blinker{panel: panel, pin: pin, log: log}
 }
 
-// Start blinks at interval, with beats at anchor + (n + tapBeatPhase) *
-// interval. anchor is the time of the last tap; a zero or stale anchor
-// starts the beats from now.
-func (b *blinker) Start(interval time.Duration, anchor time.Time) {
+func (b *blinker) Start(interval time.Duration) {
 	if interval <= 0 {
 		return
 	}
-	first := firstBeat(time.Now(), anchor, interval)
 
 	b.mu.Lock()
 	if b.cancel != nil {
@@ -64,40 +55,19 @@ func (b *blinker) Start(interval time.Duration, anchor time.Time) {
 	pulse := flashFor(interval)
 
 	go func() {
-		wait := time.NewTimer(time.Until(first))
-		defer wait.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-wait.C:
-		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
-			if err := b.panel.Pulse(b.pin, pulse); err != nil {
-				b.log.Warn("failed to pulse led", "pin", b.pin, "error", err)
-			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if err := b.panel.Pulse(b.pin, pulse); err != nil {
+					b.log.Warn("failed to pulse led", "pin", b.pin, "error", err)
+				}
 			}
 		}
 	}()
-}
-
-// firstBeat returns the first beat after now: anchor + (n + tapBeatPhase) *
-// interval for the smallest suitable n. An anchor that is unset, in the
-// future or more than a few intervals old is replaced by now.
-func firstBeat(now, anchor time.Time, interval time.Duration) time.Time {
-	if anchor.IsZero() || anchor.After(now) || now.Sub(anchor) > 4*interval {
-		anchor = now
-	}
-	beat := anchor.Add(time.Duration(float64(interval) * tapBeatPhase))
-	for !beat.After(now) {
-		beat = beat.Add(interval)
-	}
-	return beat
 }
 
 func (b *blinker) Stop() {

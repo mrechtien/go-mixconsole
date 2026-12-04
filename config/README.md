@@ -267,7 +267,7 @@ scene recall. What can be read depends on the mixer:
 
 | Mixer | Mutes | Delay tempo | How |
 |-------|-------|-------------|-----|
-| CQ | `mute_channel`, `mute_group` | no (not in the CQ protocol) | "Get" request per target at start-up and every `poll_interval`; reads the mute changes the CQ sends by itself; reads the target back 1 s after every command. |
+| CQ | `mute_channel` (mute groups are kept locally: the CQ reports them wrongly) | no (not in the CQ protocol) | "Get" request per target at start-up and every `poll_interval`; reads the mute changes the CQ sends by itself; reads the target back 1 s after every command. |
 | X Air | `mute_group` | yes | OSC query per target at start-up and every `poll_interval`; `/xremote` subscription (renewed every 8 s) for changes; reads back 1 s after every command. |
 | QU | `mute_group` | no (see the note below) | "Get System State" once per connection; reads the mute changes the Qu sends by itself. |
 

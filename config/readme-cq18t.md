@@ -25,7 +25,7 @@ output:
 | Function | MixGo action | CQ MIDI message | Supported |
 |----------|--------------|-----------------|-----------|
 | Mute an input, stereo input, USB, BT, FX, output, Main LR | `mute_channel` | NRPN, MSB `0x00` | yes |
-| Mute a mute group (1–4) | `mute_group` | NRPN, MSB `0x04` | yes |
+| Mute a mute group (1–4) | `mute_group` | NRPN, MSB `0x04` | no (see Step 2b) |
 | Tap tempo for the delay | `tap_delay` | Note On, Soft Key 3 | yes |
 | Read mute state (LEDs, `toggle`) | – (automatic) | NRPN get, `B0 60 7F` | yes |
 | Read delay tempo | – | not in the CQ MIDI protocol | no |
@@ -138,9 +138,16 @@ groups). The state it toggles from is the CQ's own, see the next step.
 
 ## Step 2b: Mixer state
 
-MixGo reads the mute state of every bound `mute_channel` / `mute_group`
-target from the CQ, so LEDs and `toggle` switches stay correct when mutes are
-changed on the console, in the CQ MixPad app or by a scene recall.
+MixGo reads the mute state of every bound `mute_channel` target from the CQ,
+so LEDs and `toggle` switches stay correct when mutes are changed on the
+console, in the CQ MixPad app or by a scene recall.
+
+Mute groups cannot be read: the CQ answers a "get" for a mute group with
+"off" even while the group is muted, and it does not report the group itself
+when it changes (only the mutes of its member channels). MixGo therefore keeps
+the state of a `mute_group` binding locally: it starts as "unmuted" and only
+changes with MixGo's own commands. If a mute group is switched on the console,
+the next `toggle` press may send the state the group already has; press again.
 
 | When | What MixGo does |
 |------|-----------------|
@@ -164,7 +171,8 @@ Get:     B0 63 MB   B0 62 LB   B0 60 7F
 Answer:  B0 63 MB   B0 62 LB   B0 06 00   B0 26 01|00
 ```
 
-Only targets used in bindings are tracked. Tap delay has no readable state.
+Only targets used in bindings are tracked. Tap delay and mute groups have no
+readable state.
 
 ## Step 3: Tap delay
 

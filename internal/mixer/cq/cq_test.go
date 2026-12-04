@@ -87,17 +87,17 @@ func TestReceiveMuteUpdates(t *testing.T) {
 	m := newWithSender(&fakeSender{}, nil)
 	updates := collectUpdates(m)
 
-	// Spec examples: Ip1 mute on, Main LR mute off; then mute group 2 on in
+	// Spec examples: Ip1 mute on, Main LR mute off; then FX2 mute on in
 	// running status form, split across reads.
 	m.receive([]byte{0xB0, 0x63, 0x00, 0xB0, 0x62, 0x00, 0xB0, 0x06, 0x00, 0xB0, 0x26, 0x01})
 	m.receive([]byte{0xB0, 0x63, 0x00, 0xB0, 0x62, 0x44, 0xB0, 0x06, 0x00, 0xB0, 0x26, 0x00})
-	m.receive([]byte{0xB0, 0x63, 0x04, 0x62})
-	m.receive([]byte{0x01, 0x06, 0x00, 0x26, 0x01})
+	m.receive([]byte{0xB0, 0x63, 0x00, 0x62})
+	m.receive([]byte{0x52, 0x06, 0x00, 0x26, 0x01})
 
 	want := []mixer.Update{
 		{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 0x00}, Muted: true},
 		{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 0x44}, Muted: false},
-		{Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: 0x01}, Muted: true},
+		{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 0x52}, Muted: true},
 	}
 	if !reflect.DeepEqual(*updates, want) {
 		t.Fatalf("updates = %+v, want %+v", *updates, want)
@@ -108,8 +108,11 @@ func TestReceiveIgnoresOtherParameters(t *testing.T) {
 	m := newWithSender(&fakeSender{}, nil)
 	updates := collectUpdates(m)
 
-	m.receive(nrpn.Message(0, 0x40, 0x00, 0x62, 0x00))    // Ip1 to LR level
-	m.receive(nrpn.Message(0, 0x02, 0x00, 0x00, 0x01))    // DCA1 mute
+	m.receive(nrpn.Message(0, 0x40, 0x00, 0x62, 0x00)) // Ip1 to LR level
+	m.receive(nrpn.Message(0, 0x02, 0x00, 0x00, 0x01)) // DCA1 mute
+	// Mute group 3 answering a get with "off" while it is muted (seen on a
+	// CQ-18T): mute group reports are not trusted.
+	m.receive([]byte{0xB0, 0x63, 0x04, 0xB0, 0x62, 0x02, 0xB0, 0x06, 0x00, 0xB0, 0x26, 0x00})
 	m.receive(nrpn.Message(1, 0x00, 0x00, 0x00, 0x01))    // wrong MIDI channel
 	m.receive(nrpn.Increment(0, 0x00, 0x02, 0x00))        // toggle request
 	m.receive([]byte{0xF0, 0x00, 0x00, 0x1A, 0x50, 0xF7}) // sysex
@@ -127,26 +130,27 @@ func TestQueryState(t *testing.T) {
 
 	err := m.QueryState(context.Background(), []mixer.Target{
 		{Kind: mixer.KindMuteChannel, Number: 0x51},
-		{Kind: mixer.KindTapDelay, Number: 2}, // skipped
-		{Kind: mixer.KindMuteGroup, Number: 0},
+		{Kind: mixer.KindTapDelay, Number: 2},  // skipped
+		{Kind: mixer.KindMuteGroup, Number: 0}, // skipped: not readable
+		{Kind: mixer.KindMuteChannel, Number: 0x44},
 	})
 	if err != nil {
 		t.Fatalf("QueryState() error = %v", err)
 	}
-	want := append(nrpn.Get(0, 0x00, 0x51), nrpn.Get(0, 0x04, 0x00)...)
+	want := append(nrpn.Get(0, 0x00, 0x51), nrpn.Get(0, 0x00, 0x44)...)
 	if len(sender.messages) != 1 || !bytes.Equal(sender.messages[0], want) {
 		t.Fatalf("messages = % X, want one write % X", sender.messages, want)
 	}
 
 	sender.messages = nil
-	if err := m.QueryState(context.Background(), []mixer.Target{{Kind: mixer.KindTapDelay}}); err != nil {
+	if err := m.QueryState(context.Background(), []mixer.Target{{Kind: mixer.KindTapDelay}, {Kind: mixer.KindMuteGroup}}); err != nil {
 		t.Fatalf("QueryState() error = %v", err)
 	}
 	if len(sender.messages) != 0 {
 		t.Fatalf("messages = % X, want none", sender.messages)
 	}
 
-	if err := m.QueryState(context.Background(), []mixer.Target{{Kind: mixer.KindMuteGroup, Number: 200}}); err == nil {
+	if err := m.QueryState(context.Background(), []mixer.Target{{Kind: mixer.KindMuteChannel, Number: 200}}); err == nil {
 		t.Fatal("QueryState() with out of range target succeeded")
 	}
 }

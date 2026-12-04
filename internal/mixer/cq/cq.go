@@ -118,13 +118,16 @@ func (m *Mixer) OnUpdate(fn mixer.UpdateFunc) {
 	m.handlerMu.Unlock()
 }
 
-// QueryState sends one NRPN "get" request per mute target in a single write.
-// The CQ answers each with a regular mute message, which is reported through
-// the OnUpdate handler. Targets without readable state (tap delay) are
-// skipped.
+// QueryState sends one NRPN "get" request per mute channel target in a single
+// write. The CQ answers each with a regular mute message, which is reported
+// through the OnUpdate handler. Targets without readable state are skipped:
+// tap delay, and mute groups (see readableKind).
 func (m *Mixer) QueryState(ctx context.Context, targets []mixer.Target) error {
 	payload := make([]byte, 0, len(targets)*9)
 	for _, target := range targets {
+		if !readableKind(target.Kind) {
+			continue
+		}
 		msb, err := muteParam(target)
 		if errors.Is(err, mixer.ErrUnsupported) {
 			continue
@@ -175,16 +178,12 @@ func (m *Mixer) handleNRPN(ev nrpn.Event) {
 	if ev.Kind != nrpn.EventValue {
 		return
 	}
-	var kind mixer.Kind
-	switch ev.MSB {
-	case muteChannelMSB:
-		kind = mixer.KindMuteChannel
-	case muteGroupMSB:
-		kind = mixer.KindMuteGroup
-	default:
-		// Levels, pan, DCA mutes: not tracked.
+	if ev.MSB != muteChannelMSB {
+		// Mute groups (unreliable, see readableKind), levels, pan, DCA
+		// mutes: not tracked.
 		return
 	}
+	kind := mixer.KindMuteChannel
 	update := mixer.Update{
 		Target: mixer.Target{Kind: kind, Number: ev.LSB},
 		Muted:  ev.Value() != 0,
@@ -197,6 +196,17 @@ func (m *Mixer) handleNRPN(ev nrpn.Event) {
 	if handler != nil {
 		handler(update)
 	}
+}
+
+// readableKind reports whether the CQ reports the state of targets of kind.
+//
+// Mute groups are write only: the CQ answers a "get" for a mute group with
+// "off" even while the group is muted, and it does not send the group's state
+// when it changes, only the mutes of the member channels. Using these reports
+// reset the toggle state right after a mute group was switched on, so the next
+// press muted again instead of unmuting.
+func readableKind(kind mixer.Kind) bool {
+	return kind == mixer.KindMuteChannel
 }
 
 // muteParam returns the NRPN parameter MSB for a mute target.

@@ -5,9 +5,19 @@
 # Install in ~/.config/systemd/user/mixgo.service
 # Enable with sudo loginctl enable-linger <user>
 # Mange with systemctl --user <status|start|stop|restart> mixgo.service
-# 
+#
 # Note: if you depend on a specific device use 'sytemctl' command to list available .device units
 #       add your device to 'WantedBy' list (space-separated)
+#
+# Build the binary with `make build` and install the repository in
+# /opt/mixgo. The start-up script expects the binary in /opt/mixgo/bin/mixgo.
+#
+# No network dependency: MixGo starts with the bootstrap profile selection
+# and joins the Wi-Fi of the selected configuration itself (nmcli). A user
+# unit cannot order itself after system units such as network-online.target
+# anyway. As a background service the user has no active login session, so
+# NetworkManager may refuse changes ("Not authorized to control networking"):
+# set `sudo: true` in the configuration's network section in that case.
 ##
 
 [Install]
@@ -15,8 +25,6 @@ WantedBy=default.target
 
 [Unit]
 Description=Systemd autostart MixGo
-Wants=network-online.target
-After=network-online.target
 
 [Service]
 Type=simple

@@ -11,6 +11,7 @@ Supported consoles:
 | Allen & Heath QU | MIDI over TCP | yes | no | yes |
 | Allen & Heath CQ | MIDI over TCP | yes | yes | yes |
 | Behringer X Air (XR) | OSC/UDP | yes | no | yes |
+| Soundcraft Ui24R | WebSocket | yes | yes | yes |
 
 Supported inputs:
 
@@ -111,7 +112,7 @@ display:
   type: gpio          # gpio, or omit to disable LEDs
 
 output:
-  type: cq            # qu, cq or xr
+  type: cq            # qu, cq, xr or ui24
   address: 192.168.178.55:51325
 
 bindings:

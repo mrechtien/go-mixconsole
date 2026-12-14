@@ -132,7 +132,7 @@ const minPollInterval = 100 * time.Millisecond
 
 // Output configures the mixer connection.
 type Output struct {
-	Type    string `yaml:"type"`    // qu, cq or xr
+	Type    string `yaml:"type"`    // qu, cq, xr or ui24
 	Address string `yaml:"address"` // host:port
 	// PollInterval is the interval for re-reading the mixer state of all
 	// bound targets, for mixers that support it. nil selects
@@ -373,9 +373,9 @@ func (c Config) Validate() error {
 	}
 
 	switch c.Output.Type {
-	case "qu", "cq", "xr":
+	case "qu", "cq", "xr", "ui24":
 	default:
-		add("output.type must be \"qu\", \"cq\" or \"xr\", got %q", c.Output.Type)
+		add("output.type must be \"qu\", \"cq\", \"xr\" or \"ui24\", got %q", c.Output.Type)
 	}
 	if err := validateAddress(c.Output.Address); err != nil {
 		add("output.address: %v", err)

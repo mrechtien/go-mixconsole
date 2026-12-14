@@ -13,6 +13,7 @@ import (
 	"github.com/mrechtien/mixgo/internal/mixer"
 	"github.com/mrechtien/mixgo/internal/mixer/cq"
 	"github.com/mrechtien/mixgo/internal/mixer/qu"
+	"github.com/mrechtien/mixgo/internal/mixer/ui24"
 	"github.com/mrechtien/mixgo/internal/mixer/xr"
 	"github.com/mrechtien/mixgo/internal/network"
 	"github.com/mrechtien/mixgo/internal/network/nmcli"
@@ -47,6 +48,8 @@ func newMixer(cfg config.Output, log *slog.Logger) (mixer.Mixer, error) {
 		return cq.New(cfg.Address, log)
 	case "xr":
 		return xr.New(cfg.Address, log)
+	case "ui24":
+		return ui24.New(cfg.Address, log)
 	default:
 		return nil, fmt.Errorf("unsupported mixer type %q", cfg.Type)
 	}

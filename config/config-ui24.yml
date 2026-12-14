@@ -1,0 +1,49 @@
+#
+# Configuration for a Soundcraft Ui24R controlled by GPIO foot switches.
+# Targets are zero based, see readme-ui24r.md.
+#
+input:
+  type: gpio
+  channel: 0
+
+display:
+  type: gpio
+
+output:
+  type: ui24
+  # The console's web interface: its IP address on the network, or 10.10.1.1
+  # on its own Wi-Fi hotspot. Port 80.
+  address: 10.10.1.1:80
+  # Report the mixer state of all bound targets (LEDs, toggle). Default 5s.
+  poll_interval: 5s
+
+# Optional: join the mixer's Wi-Fi before starting and wait until the mixer
+# answers. Keep real passwords out of version control.
+# network:
+#   ssid: Soundcraft-Ui24
+#   password: change-me
+#   timeout: 2m
+
+bindings:
+  # Mute group 1.
+  - action: mute_group
+    control: 4
+    target: 0
+    on_value: 1
+    mode: toggle
+    led: 13
+
+  # FX 3 return (target 28 + 2).
+  - action: mute_channel
+    control: 17
+    target: 30
+    on_value: 1
+    mode: toggle
+    led: 26
+
+  # Tap tempo of FX 3 (zero based: 2). The FX must be a tempo based delay.
+  - action: tap_delay
+    control: 27
+    target: 2
+    on_value: 1
+    led: 23

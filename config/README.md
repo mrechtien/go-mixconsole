@@ -7,6 +7,7 @@ explains the concepts and the file format. Hardware and mixer specific guides:
 |-------|--------|
 | [readme-rpi-zero2w.md](readme-rpi-zero2w.md) | Raspberry Pi Zero 2 W: GPIO pin tables, wiring foot switches and LEDs, testing |
 | [readme-cq18t.md](readme-cq18t.md) | Allen & Heath CQ-18T: network setup, mute parameter numbers, tap delay via soft key |
+| [readme-ui24r.md](readme-ui24r.md) | Soundcraft Ui24R: network setup, channel and mute group numbers, FX tempo |
 
 ## Concept
 
@@ -84,7 +85,7 @@ display:                     # optional, omit to run without LEDs
   type: gpio
 
 output:
-  type: cq                   # cq | qu | xr
+  type: cq                   # cq | qu | xr | ui24
   address: 192.168.1.50:51325
   # poll_interval: 5s        # re-read the mixer state (default 5s, "off")
 
@@ -113,8 +114,8 @@ bindings:
 
 | Key | Required | Values | Notes |
 |-----|----------|--------|-------|
-| `type` | yes | `cq`, `qu`, `xr` | Allen & Heath CQ, Allen & Heath QU, Behringer X Air. |
-| `address` | yes | `host:port` | CQ and QU: port `51325` (MIDI over TCP). X Air: port `10024` (OSC over UDP). |
+| `type` | yes | `cq`, `qu`, `xr`, `ui24` | Allen & Heath CQ, Allen & Heath QU, Behringer X Air, Soundcraft Ui24R. |
+| `address` | yes | `host:port` | CQ and QU: port `51325` (MIDI over TCP). X Air: port `10024` (OSC over UDP). Ui24R: port `80` (WebSocket). |
 | `poll_interval` | no | Go duration (min. `100ms`) or `off`; default `5s` | How often MixGo re-reads the state of all bound targets. See [Mixer state](#mixer-state). |
 
 ### `network`
@@ -176,9 +177,9 @@ network with higher autoconnect priority only when this one is lost.
 
 | Action | Effect | Mixers |
 |--------|--------|--------|
-| `mute_channel` | Mutes or unmutes one channel (input, FX, output, main). | CQ |
-| `mute_group` | Mutes or unmutes a mute group. | CQ, QU, X Air |
-| `tap_delay` | Sends a tap tempo event for the delay FX. Reacts to presses only. | CQ, QU, X Air |
+| `mute_channel` | Mutes or unmutes one channel (input, FX, output, main). | CQ, Ui24R |
+| `mute_group` | Mutes or unmutes a mute group. | CQ, QU, X Air, Ui24R |
+| `tap_delay` | Sends a tap tempo event for the delay FX. Reacts to presses only. | CQ, QU, X Air, Ui24R |
 | `command` | Runs a host command on the Raspberry Pi, see [Commands](#commands). Reacts to presses only. | all |
 
 MixGo refuses to start if a binding uses an action the configured mixer does
@@ -269,6 +270,7 @@ scene recall. What can be read depends on the mixer:
 |-------|-------|-------------|-----|
 | CQ | `mute_channel` (mute groups are kept locally: the CQ reports them wrongly) | no (not in the CQ protocol) | "Get" request per target at start-up and every `poll_interval`; reads the mute changes the CQ sends by itself; reads the target back 1 s after every command. |
 | X Air | `mute_group` | yes | OSC query per target at start-up and every `poll_interval`; `/xremote` subscription (renewed every 8 s) for changes; reads back 1 s after every command. |
+| Ui24R | `mute_channel`, `mute_group` | yes (FX BPM) | The console sends its complete state when MixGo connects and then every change made by other clients; MixGo keeps it and reports it at start-up and every `poll_interval`. Its own commands are not echoed, so the read-back reports MixGo's own state. |
 | QU | `mute_group` | no (see the note below) | "Get System State" once per connection; reads the mute changes the Qu sends by itself. |
 
 After a button press the LED and the `toggle` state change immediately. For
@@ -307,7 +309,7 @@ reachable, MixGo keeps retrying and logs once
 | Action | LED |
 |--------|-----|
 | `mute_channel`, `mute_group` | On while muted. Updated after a command was sent successfully and whenever the mixer reports a change. All bindings on the same target share the state. |
-| `tap_delay` | Short flash (40 ms) on each tap. After two taps it flashes on every beat of the measured tempo. X Air: blinks at the mixer's delay time from start-up and follows changes made on the mixer. |
+| `tap_delay` | Short flash (40 ms) on each tap. After two taps it flashes on every beat of the measured tempo. X Air and Ui24R: blink at the mixer's delay tempo from start-up and follow changes made on the mixer. |
 | bootstrap profile | On while MixGo waits for a selection. After the selection only the selected profile's LED is used: it blinks slowly (0.5 s on/off) while the profile is loading (mixer, Wi-Fi, input, display) and goes off when the controls are live. |
 | start-up failure | All profile and binding LEDs blink together, fast (0.125 s on/off), for 10 s; then MixGo exits with the error, and the systemd service restarts it. Covers a failed network or mixer connection, an unavailable GPIO pin and similar. |
 
@@ -399,3 +401,4 @@ not offered - its LED stays off. Without any usable profile MixGo starts the
 | `config-cq.yml` | USB MIDI foot controller | Allen & Heath CQ |
 | `config-qu.yml` | USB MIDI foot controller | Allen & Heath QU |
 | `config-xr.yml` | USB MIDI foot controller | Behringer X Air |
+| `config-ui24.yml` | GPIO foot switches + LEDs | Soundcraft Ui24R |

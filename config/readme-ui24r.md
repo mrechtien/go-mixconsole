@@ -7,8 +7,8 @@ and mute group numbers, and tap delay. For the general file format see
 
 The Ui24R has no MIDI or OSC control. MixGo talks to it like the console's own
 web app does: text messages over a WebSocket on port 80. Soundcraft does not
-document this protocol; MixGo follows what open source projects use
-([soundcraft-ui](https://github.com/fmalcher/soundcraft-ui),
+document this protocol; MixGo follows the community maintained
+[soundcraft-ui](https://github.com/fmalcher/soundcraft-ui) library (and
 [UI24RBridge](https://github.com/MatthewInch/UI24RBridge)).
 
 ## Quick start
@@ -46,6 +46,11 @@ See [config-ui24.yml](config-ui24.yml) for a complete example.
 | AUX sends 1–10 | 38–47 | AUX 1 = `38` |
 | VCAs 1–6 | 48–53 | |
 
+Stereo linked channels (inputs, line in, player, AUX) are muted together, as
+in the console's web app: muting input 3 of the linked pair 3/4 also mutes
+input 4. The console reports the links, so changing them needs no change in
+the configuration.
+
 MixGo does not mute the master. A channel that is muted by an active
 mute group stays muted when MixGo unmutes the channel itself.
 
@@ -59,9 +64,10 @@ mute group stays muted when MixGo unmutes the channel itself.
 
 The console keeps all mute groups in one bit mask. To switch one group, MixGo
 sends the mask it last received from the console with that group's bit
-changed, so the other groups keep their state. MixGo therefore needs the
-console's state first: right after (re)connecting, a mute group command waits
-until the console sent it.
+changed, so the other groups keep their state (as the soundcraft-ui library
+does). If the console's state comes without the mask, MixGo logs a warning and
+starts from "no group active". Right after (re)connecting, a mute group
+command waits until the console sent its state.
 
 ## Tap delay (`action: tap_delay`)
 

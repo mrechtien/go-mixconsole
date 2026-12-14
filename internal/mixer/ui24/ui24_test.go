@@ -275,3 +275,65 @@ func TestChannelPathRoundTrip(t *testing.T) {
 		t.Error("channelTarget(x.0) accepted")
 	}
 }
+
+// Stereo linked channels are muted together, as in the console's web app.
+func TestSetMutedMirrorsStereoLink(t *testing.T) {
+	conn := &fakeConn{}
+	m := newWithConn(conn, nil)
+	// Inputs 3/4 and AUX 1/2 linked, input 6 unlinked; FX returns cannot
+	// be linked.
+	m.receive("3:::SETD^i.2.stereoIndex^0\nSETD^i.3.stereoIndex^1\nSETD^i.5.stereoIndex^-1\n" +
+		"SETD^a.0.stereoIndex^0\nSETD^a.1.stereoIndex^1\nSETD^f.0.stereoIndex^0\nSETD^mgmask^0")
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		target uint8
+		want   []string
+	}{
+		{2, []string{"3:::SETD^i.2.mute^1", "3:::SETD^i.3.mute^1"}},
+		{3, []string{"3:::SETD^i.3.mute^1", "3:::SETD^i.2.mute^1"}},
+		{5, []string{"3:::SETD^i.5.mute^1"}},
+		{39, []string{"3:::SETD^a.1.mute^1", "3:::SETD^a.0.mute^1"}},
+		{28, []string{"3:::SETD^f.0.mute^1"}},
+	} {
+		conn.messages = nil
+		if err := m.SetMuted(ctx, mixer.Target{Kind: mixer.KindMuteChannel, Number: tc.target}, true); err != nil {
+			t.Fatalf("SetMuted(%d) error = %v", tc.target, err)
+		}
+		if got := conn.sent(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("SetMuted(%d) sent %q, want %q", tc.target, got, tc.want)
+		}
+	}
+
+	// Unlinking on the console stops the mirroring.
+	m.receive("3:::SETD^i.2.stereoIndex^-1")
+	conn.messages = nil
+	_ = m.SetMuted(ctx, mixer.Target{Kind: mixer.KindMuteChannel, Number: 2}, false)
+	if got := conn.sent(); !reflect.DeepEqual(got, []string{"3:::SETD^i.2.mute^0"}) {
+		t.Errorf("after unlink sent %q, want input 3 only", got)
+	}
+}
+
+// Without mgmask in the state dump, mute groups still work, starting from
+// "no group active".
+func TestStateWithoutMuteGroupMask(t *testing.T) {
+	conn := &fakeConn{}
+	m := newWithConn(conn, nil)
+	m.stateSettle = 10 * time.Millisecond
+	m.receive("3:::SETD^i.0.mute^1.0")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := m.SetMuted(ctx, mixer.Target{Kind: mixer.KindMuteGroup, Number: 1}, true); err != nil {
+		t.Fatalf("SetMuted(group 2) error = %v", err)
+	}
+	if got := conn.sent(); !reflect.DeepEqual(got, []string{"3:::SETD^mgmask^2"}) {
+		t.Fatalf("sent %q, want mask 2", got)
+	}
+
+	updates := collect(m)
+	_ = m.QueryState(ctx, []mixer.Target{{Kind: mixer.KindMuteChannel, Number: 0}})
+	if got := updates(); !reflect.DeepEqual(got, []mixer.Update{channel(0, true)}) {
+		t.Fatalf("updates = %+v, want input 1 muted (value 1.0)", got)
+	}
+}

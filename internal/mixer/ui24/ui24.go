@@ -36,6 +36,9 @@ const (
 	heartbeat = "2::"
 
 	muteGroupMaskPath = "mgmask"
+	// defaultStateSettle is how long after the first value of the state
+	// dump MixGo waits for mgmask before it assumes no mute group is active.
+	defaultStateSettle = time.Second
 
 	// The FX tempo range of the console.
 	minBPM  = 20
@@ -84,12 +87,19 @@ type Mixer struct {
 	// the FX BPM by unit; both only for values seen since the connect.
 	mutes  map[string]bool
 	tempos map[uint8]float64
-	mask   uint32
+	// links maps a stereo linked channel to its partner (e.g. "i.2" to
+	// "i.3"). Like the console's web app, MixGo mutes both.
+	links map[string]string
+	mask  uint32
 	// ready is closed once mgmask arrived on the current connection, which
-	// is part of the console's state dump.
-	ready   chan struct{}
-	hasMask bool
-	handler mixer.UpdateFunc
+	// is part of the console's state dump; see defaultStateSettle for the
+	// fallback.
+	ready     chan struct{}
+	hasMask   bool
+	stateSeen bool
+	handler   mixer.UpdateFunc
+
+	stateSettle time.Duration
 }
 
 var (
@@ -123,7 +133,7 @@ func newMixer(log *slog.Logger) *Mixer {
 	if log == nil {
 		log = slog.Default()
 	}
-	m := &Mixer{log: log.With("component", "mixer/ui24")}
+	m := &Mixer{log: log.With("component", "mixer/ui24"), stateSettle: defaultStateSettle}
 	m.reset()
 	return m
 }
@@ -135,8 +145,22 @@ func (m *Mixer) reset() {
 	defer m.mu.Unlock()
 	m.mutes = map[string]bool{}
 	m.tempos = map[uint8]float64{}
-	m.mask, m.hasMask = 0, false
+	m.links = map[string]string{}
+	m.mask, m.hasMask, m.stateSeen = 0, false, false
 	m.ready = make(chan struct{})
+}
+
+// assumeNoMuteGroups ends the wait for the state if the console's state dump
+// came without mgmask: no mute group is then taken as active.
+func (m *Mixer) assumeNoMuteGroups(ready chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ready != ready || m.hasMask {
+		return // reconnected, or mgmask arrived
+	}
+	m.log.Warn("Ui24R sent no mute group state, assuming no mute group is active")
+	m.hasMask = true
+	close(ready)
 }
 
 // Name returns the mixer type.
@@ -166,11 +190,22 @@ func (m *Mixer) SetMuted(ctx context.Context, target mixer.Target, muted bool) e
 		if err != nil {
 			return err
 		}
+		channels := []string{channel}
 		m.mu.Lock()
-		m.mutes[channel] = muted
+		if partner, ok := m.links[channel]; ok {
+			channels = append(channels, partner)
+		}
+		for _, c := range channels {
+			m.mutes[c] = muted
+		}
 		m.mu.Unlock()
-		m.log.Debug("set mute", "channel", channel, "muted", muted)
-		return m.set(ctx, channel+".mute", boolValue(muted))
+		for _, c := range channels {
+			m.log.Debug("set mute", "channel", c, "muted", muted)
+			if err := m.set(ctx, c+".mute", boolValue(muted)); err != nil {
+				return err
+			}
+		}
+		return nil
 
 	case mixer.KindMuteGroup:
 		bit, err := muteGroupBit(target.Number)
@@ -332,22 +367,29 @@ func (m *Mixer) applyLocked(line string) []mixer.Update {
 	if !ok {
 		return nil
 	}
-	path, value, ok := strings.Cut(rest, "^")
+	path, raw, ok := strings.Cut(rest, "^")
 	if !ok {
 		return nil
 	}
+	// SETD values are numbers (the console may send "1" or "1.0").
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return nil
+	}
+	if !m.stateSeen {
+		// The first value of the state dump.
+		m.stateSeen = true
+		ready := m.ready
+		time.AfterFunc(m.stateSettle, func() { m.assumeNoMuteGroups(ready) })
+	}
 
 	if path == muteGroupMaskPath {
-		mask, err := strconv.ParseUint(value, 10, 32)
-		if err != nil {
-			return nil
-		}
-		m.mask = uint32(mask)
+		m.mask = uint32(value)
 		if !m.hasMask {
 			m.hasMask = true
 			close(m.ready)
 		}
-		m.log.Debug("received mute groups", "mask", mask)
+		m.log.Debug("received mute groups", "mask", m.mask)
 		return muteGroupUpdates(m.mask)
 	}
 
@@ -359,25 +401,52 @@ func (m *Mixer) applyLocked(line string) []mixer.Update {
 	if err != nil {
 		return nil
 	}
+	channel := parts[0] + "." + parts[1]
 	switch {
 	case parts[2] == "mute":
 		target, ok := channelTarget(parts[0], uint8(n))
 		if !ok {
 			return nil
 		}
-		muted := value == "1"
-		m.mutes[parts[0]+"."+parts[1]] = muted
+		muted := value != 0
+		m.mutes[channel] = muted
 		return []mixer.Update{{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: target}, Muted: muted}}
 
+	case parts[2] == "stereoIndex":
+		m.linkLocked(parts[0], uint8(n), int(value))
+
 	case parts[0] == "f" && parts[2] == "bpm" && n < fxUnits:
-		bpm, err := strconv.ParseFloat(value, 64)
-		if err != nil || bpm <= 0 {
+		bpm := value
+		if bpm <= 0 {
 			return nil
 		}
 		m.tempos[uint8(n)] = bpm
 		return []mixer.Update{{Target: mixer.Target{Kind: mixer.KindTapDelay, Number: uint8(n)}, Tempo: bpmTempo(bpm)}}
 	}
 	return nil
+}
+
+// linkLocked records the stereo link of a channel. index 0 is the first
+// channel of a pair, 1 the second, -1 an unlinked channel. Inputs, line in,
+// player and AUX can be linked.
+func (m *Mixer) linkLocked(prefix string, n uint8, index int) {
+	channel := fmt.Sprintf("%s.%d", prefix, n)
+	delete(m.links, channel)
+	if prefix != "i" && prefix != "l" && prefix != "p" && prefix != "a" {
+		return
+	}
+	var partner uint8
+	switch {
+	case index == 0:
+		partner = n + 1
+	case index == 1 && n > 0:
+		partner = n - 1
+	default:
+		return
+	}
+	if _, ok := channelTarget(prefix, partner); ok {
+		m.links[channel] = fmt.Sprintf("%s.%d", prefix, partner)
+	}
 }
 
 // muteGroupUpdates reports every mute group of mask; the dispatcher ignores

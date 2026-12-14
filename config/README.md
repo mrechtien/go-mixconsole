@@ -177,13 +177,50 @@ network with higher autoconnect priority only when this one is lost.
 
 | Action | Effect | Mixers |
 |--------|--------|--------|
-| `mute_channel` | Mutes or unmutes one channel (input, FX, output, main). | CQ, Ui24R |
+| `mute_channel` | Mutes or unmutes one channel (input, FX, output, main). | CQ, QU, X Air, Ui24R |
 | `mute_group` | Mutes or unmutes a mute group. | CQ, QU, X Air, Ui24R |
 | `tap_delay` | Sends a tap tempo event for the delay FX. Reacts to presses only. | CQ, QU, X Air, Ui24R |
 | `command` | Runs a host command on the Raspberry Pi, see [Commands](#commands). Reacts to presses only. | all |
 
 MixGo refuses to start if a binding uses an action the configured mixer does
 not support.
+
+### Targets per mixer
+
+What `target` means depends on the mixer. The CQ and the Ui24R have their own
+guides ([readme-cq18t.md](readme-cq18t.md), [readme-ui24r.md](readme-ui24r.md)).
+
+**QU** (numbers from the Qu MIDI Protocol V1.9; `target` is the hex channel
+number written in decimal):
+
+| `mute_channel` | Hex | `target` |
+|----------------|-----|----------|
+| Inputs 1–32 | `20`–`3F` | 32–63 (input 1 = `32`) |
+| Stereo inputs 1–3 | `40`–`42` | 64–66 |
+| FX returns 1–4 | `08`–`0B` | 8–11 |
+| FX sends 1–4 | `00`–`03` | 0–3 |
+| Mixes 1, 2, 3, 4, 5-6, 7-8, 9-10 | `60`–`66` | 96–102 |
+| Main LR | `67` | 103 |
+| Groups 1-2 to 7-8 | `68`–`6B` | 104–107 |
+| Matrix 1-2, 3-4 | `6C`, `6D` | 108, 109 |
+| DCA groups 1–4 | `10`–`13` | 16–19 |
+
+`mute_group`: mute groups 1–4 = `target` 0–3.
+
+**X Air** (OSC; the console's own numbering, grouped by tens):
+
+| `mute_channel` | OSC address | `target` |
+|----------------|-------------|----------|
+| Inputs 1–16 | `/ch/01/mix/on` … `/ch/16/mix/on` | 1–16 |
+| Aux in (17-18) | `/rtn/aux/mix/on` | 17 |
+| FX returns 1–4 | `/rtn/1/mix/on` … | 21–24 |
+| FX sends 1–4 | `/fxsend/1/mix/on` … | 31–34 |
+| Buses 1–6 | `/bus/1/mix/on` … | 41–46 |
+| Main LR | `/lr/mix/on` | 50 |
+| DCAs 1–4 | `/dca/1/on` … | 61–64 |
+
+`mute_group`: mute groups 1–4 = `target` 1–4 (`/config/mute/1` …). The XR12
+and XR16 have fewer inputs and buses.
 
 ### Long press
 
@@ -269,9 +306,9 @@ scene recall. What can be read depends on the mixer:
 | Mixer | Mutes | Delay tempo | How |
 |-------|-------|-------------|-----|
 | CQ | `mute_channel` (mute groups are kept locally: the CQ reports them wrongly) | no (not in the CQ protocol) | "Get" request per target at start-up and every `poll_interval`; reads the mute changes the CQ sends by itself; reads the target back 1 s after every command. |
-| X Air | `mute_group` | yes | OSC query per target at start-up and every `poll_interval`; `/xremote` subscription (renewed every 8 s) for changes; reads back 1 s after every command. |
+| X Air | `mute_group`, `mute_channel` | yes | OSC query per target at start-up and every `poll_interval`; `/xremote` subscription (renewed every 8 s) for changes; reads back 1 s after every command. |
 | Ui24R | `mute_channel`, `mute_group` | yes (FX BPM) | The console sends its complete state when MixGo connects and then every change made by other clients; MixGo keeps it and reports it at start-up and every `poll_interval`. Its own commands are not echoed, so the read-back reports MixGo's own state. |
-| QU | `mute_group` | no (see the note below) | "Get System State" once per connection; reads the mute changes the Qu sends by itself. |
+| QU | `mute_group`, `mute_channel` | no (see the note below) | "Get System State" once per connection; reads the mute changes the Qu sends by itself. |
 
 After a button press the LED and the `toggle` state change immediately. For
 one second MixGo ignores what the mixer reports for that target - the answer
@@ -293,9 +330,8 @@ Notes per mixer:
 - **QU:** the Qu has no request for a single parameter. MixGo sends the
   "Get System State" request once after each (re)connect; the Qu then pushes
   its parameter state. The QU protocol documents that push as NRPN data, and
-  mutes are Note messages, so the mute groups may only be known after their
-  first change. From then on MixGo follows every mute group change the Qu
-  transmits. The delay tempo is not read: the delay time messages in the
+  mutes are Note messages, so mutes may only be known after their first
+  change. From then on MixGo follows every mute change the Qu transmits. The delay tempo is not read: the delay time messages in the
   current Qu protocol (V1.9) are addressed differently from the messages
   MixGo sends, and the mapping could not be verified without hardware.
 

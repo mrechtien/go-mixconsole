@@ -8,9 +8,9 @@ Supported consoles:
 
 | Mixer | Protocol | Mute groups | Mute channels | Tap delay |
 |-------|----------|-------------|---------------|-----------|
-| Allen & Heath QU | MIDI over TCP | yes | no | yes |
+| Allen & Heath QU | MIDI over TCP | yes | yes | yes |
 | Allen & Heath CQ | MIDI over TCP | yes | yes | yes |
-| Behringer X Air (XR) | OSC/UDP | yes | no | yes |
+| Behringer X Air (XR) | OSC/UDP | yes | yes | yes |
 | Soundcraft Ui24R | WebSocket | yes | yes | yes |
 
 Supported inputs:
@@ -27,7 +27,7 @@ cmd/mixgo            command line entry point, flags and signal handling
 internal/app         composition root, profile selection, dispatcher, lifecycle
 internal/config      typed configuration loading and validation
 internal/input       input port and GPIO/PortMidi adapters
-internal/mixer       mixer port and QU/CQ/XR protocol adapters
+internal/mixer       mixer port and QU/CQ/XR/Ui24R protocol adapters
 internal/transport   shared TCP and OSC transports
 internal/display     LED port and GPIO adapter
 internal/tempo       tap tempo detector

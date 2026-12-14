@@ -48,11 +48,46 @@ func TestSetMuted(t *testing.T) {
 	}
 }
 
-func TestSetMutedChannelUnsupported(t *testing.T) {
-	m := newWithSender(&fakeSender{}, nil)
-	err := m.SetMuted(context.Background(), mixer.Target{Kind: mixer.KindMuteChannel, Number: 1}, true)
-	if !errors.Is(err, mixer.ErrUnsupported) {
-		t.Fatalf("error = %v, want ErrUnsupported", err)
+func TestSetMutedChannel(t *testing.T) {
+	sender := &fakeSender{}
+	m := newWithSender(sender, nil)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		target  uint8
+		muted   bool
+		address string
+		on      int32
+	}{
+		{1, true, "/ch/01/mix/on", 0},
+		{16, false, "/ch/16/mix/on", 1},
+		{17, true, "/rtn/aux/mix/on", 0},
+		{22, true, "/rtn/2/mix/on", 0},
+		{34, true, "/fxsend/4/mix/on", 0},
+		{46, true, "/bus/6/mix/on", 0},
+		{50, true, "/lr/mix/on", 0},
+		{61, true, "/dca/1/on", 0},
+	} {
+		sender.messages = nil
+		if err := m.SetMuted(ctx, mixer.Target{Kind: mixer.KindMuteChannel, Number: tc.target}, tc.muted); err != nil {
+			t.Fatalf("SetMuted(%d) error = %v", tc.target, err)
+		}
+		if len(sender.messages) != 1 {
+			t.Fatalf("SetMuted(%d) sent %d messages, want 1", tc.target, len(sender.messages))
+		}
+		msg := sender.messages[0]
+		if msg.Address != tc.address || len(msg.Arguments) != 1 || msg.Arguments[0] != tc.on {
+			t.Errorf("SetMuted(%d) = %s %v, want %s [%d]", tc.target, msg.Address, msg.Arguments, tc.address, tc.on)
+		}
+	}
+
+	for _, target := range []uint8{0, 18, 25, 47, 51, 65} {
+		if err := m.SetMuted(ctx, mixer.Target{Kind: mixer.KindMuteChannel, Number: target}, true); err == nil {
+			t.Errorf("SetMuted(%d) succeeded, want no such channel", target)
+		}
+	}
+	if err := m.SetMuted(ctx, mixer.Target{Kind: mixer.KindTapDelay, Number: 1}, true); !errors.Is(err, mixer.ErrUnsupported) {
+		t.Errorf("SetMuted(tap delay) error = %v, want ErrUnsupported", err)
 	}
 }
 
@@ -127,16 +162,17 @@ func TestQueryState(t *testing.T) {
 	m := newWithSender(sender, nil)
 	err := m.QueryState(context.Background(), []mixer.Target{
 		{Kind: mixer.KindMuteGroup, Number: 2},
-		{Kind: mixer.KindMuteChannel, Number: 1}, // unsupported, skipped
+		{Kind: mixer.KindMuteChannel, Number: 1},
+		{Kind: mixer.KindMuteChannel, Number: 99}, // no such channel: skipped
 		{Kind: mixer.KindTapDelay, Number: 3},
 	})
 	if err != nil {
 		t.Fatalf("QueryState() error = %v", err)
 	}
-	if len(sender.messages) != 2 {
-		t.Fatalf("messages = %d, want 2", len(sender.messages))
+	if len(sender.messages) != 3 {
+		t.Fatalf("messages = %d, want 3", len(sender.messages))
 	}
-	for i, want := range []string{"/config/mute/2", "/fx/3/par/01"} {
+	for i, want := range []string{"/config/mute/2", "/ch/01/mix/on", "/fx/3/par/01"} {
 		msg := sender.messages[i]
 		if msg.Address != want || len(msg.Arguments) != 0 {
 			t.Errorf("message %d = %s %v, want query %s without arguments", i, msg.Address, msg.Arguments, want)
@@ -158,7 +194,12 @@ func TestDecodeUpdate(t *testing.T) {
 		{osc.NewMessage("/config/mute/2"), mixer.Update{}, false},
 		{osc.NewMessage("/config/mute/x", int32(1)), mixer.Update{}, false},
 		{osc.NewMessage("/config/mute/2", "on"), mixer.Update{}, false},
-		{osc.NewMessage("/ch/01/mix/on", int32(1)), mixer.Update{}, false},
+		// Channel "on" switches: 0 = muted.
+		{osc.NewMessage("/ch/01/mix/on", int32(1)), mixer.Update{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 1}}, true},
+		{osc.NewMessage("/ch/12/mix/on", int32(0)), mixer.Update{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 12}, Muted: true}, true},
+		{osc.NewMessage("/lr/mix/on", int32(0)), mixer.Update{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 50}, Muted: true}, true},
+		{osc.NewMessage("/dca/3/on", int32(0)), mixer.Update{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 63}, Muted: true}, true},
+		{osc.NewMessage("/ch/01/mix/fader", float32(0.5)), mixer.Update{}, false},
 	}
 	for _, tt := range tests {
 		got, ok := decodeUpdate(tt.msg)

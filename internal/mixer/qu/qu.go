@@ -26,9 +26,34 @@ const (
 
 	muteGroupsStart = 0x50
 	muteGroupCount  = 4
-	muteOn          = 0x40
-	muteOff         = 0x10
+	// Mute messages: Note On with velocity 40-7F (on) or 01-3F (off),
+	// followed by velocity 00 (Qu MIDI Protocol V1.9).
+	muteOn  = 0x7F
+	muteOff = 0x3F
 )
+
+// channelRanges are the Qu channel numbers (CH) that have a mute, i.e. the
+// valid mute_channel targets. Mute groups (50-53) are a target of their own.
+var channelRanges = []struct{ first, last uint8 }{
+	{0x00, 0x03}, // FX sends 1-4
+	{0x08, 0x0B}, // FX returns 1-4
+	{0x10, 0x13}, // DCA groups 1-4
+	{0x20, 0x3F}, // inputs 1-32
+	{0x40, 0x42}, // stereo inputs 1-3
+	{0x60, 0x66}, // mixes 1-4, 5-6, 7-8, 9-10
+	{0x67, 0x67}, // main LR
+	{0x68, 0x6B}, // groups 1-2 to 7-8
+	{0x6C, 0x6D}, // matrix 1-2, 3-4
+}
+
+func isChannel(ch uint8) bool {
+	for _, r := range channelRanges {
+		if ch >= r.first && ch <= r.last {
+			return true
+		}
+	}
+	return false
+}
 
 // getSystemState is the "Get System State" request with the All Call SysEx
 // header (Qu MIDI Protocol V1.9+). The Qu answers with its model and version
@@ -36,8 +61,8 @@ const (
 var getSystemState = []byte{0xF0, 0x00, 0x00, 0x1A, 0x50, 0x11, 0x01, 0x00, 0x7F, 0x10, 0x00, 0xF7}
 
 // Mixer controls an Allen & Heath QU console over MIDI/TCP. It reads the
-// mute group messages the Qu transmits when a mute changes, and requests a
-// state dump once per connection.
+// mute messages the Qu transmits when a mute changes, and requests a state
+// dump once per connection.
 type Mixer struct {
 	sender transport.Sender
 	log    *slog.Logger
@@ -94,7 +119,7 @@ func (m *Mixer) Name() string { return Name }
 
 // Capabilities reports supported features.
 func (m *Mixer) Capabilities() mixer.Capabilities {
-	return mixer.Capabilities{MuteGroup: true, TapDelay: true}
+	return mixer.Capabilities{MuteGroup: true, MuteChannel: true, TapDelay: true}
 }
 
 // TapDelayLimits returns the supported tap tempo range.
@@ -106,17 +131,22 @@ func (m *Mixer) TapDelayLimits() mixer.TapDelayLimits {
 	}
 }
 
-// SetMuted sets a mute group. Mute channels are not supported by QU.
+// SetMuted sets a mute group (0-3) or the mute of a channel; channel
+// targets are the Qu channel numbers (CH), see channelRanges.
 func (m *Mixer) SetMuted(ctx context.Context, target mixer.Target, muted bool) error {
 	switch target.Kind {
 	case mixer.KindMuteGroup:
-		if target.Number > 0x2F {
-			return fmt.Errorf("mute group %d out of range for QU", target.Number)
+		if target.Number >= muteGroupCount {
+			return fmt.Errorf("mute group %d out of range for QU (0-%d)", target.Number, muteGroupCount-1)
 		}
 		m.log.Debug("set mute group", "group", target.Number, "muted", muted)
-		return m.sender.Send(ctx, muteGroupMessage(target.Number, muted))
+		return m.sender.Send(ctx, muteMessage(muteGroupsStart+target.Number, muted))
 	case mixer.KindMuteChannel:
-		return mixer.ErrUnsupported
+		if !isChannel(target.Number) {
+			return fmt.Errorf("channel 0x%02X has no mute on QU", target.Number)
+		}
+		m.log.Debug("set mute", "channel", fmt.Sprintf("0x%02X", target.Number), "muted", muted)
+		return m.sender.Send(ctx, muteMessage(target.Number, muted))
 	default:
 		return mixer.ErrUnsupported
 	}
@@ -137,19 +167,19 @@ func (m *Mixer) SetTapTempo(ctx context.Context, _ uint8, tempo time.Duration) e
 	return m.sender.Send(ctx, message)
 }
 
-// OnUpdate registers the receiver of mute group state updates.
+// OnUpdate registers the receiver of mute state updates.
 func (m *Mixer) OnUpdate(fn mixer.UpdateFunc) {
 	m.handlerMu.Lock()
 	m.handler = fn
 	m.handlerMu.Unlock()
 }
 
-// QueryState requests the Qu's state once per connection if mute groups are
-// among targets. The Qu has no request for a single parameter; afterwards the
+// QueryState requests the Qu's state once per connection if mutes are among
+// targets. The Qu has no request for a single parameter; afterwards the
 // state is kept current from the messages the Qu transmits on every change.
 // The delay time is not read (see readme), so tap delay targets are skipped.
 func (m *Mixer) QueryState(ctx context.Context, targets []mixer.Target) error {
-	if !m.needSync.Load() || !hasMuteGroup(targets) {
+	if !m.needSync.Load() || !hasMute(targets) {
 		return nil
 	}
 	m.log.Debug("request system state")
@@ -179,21 +209,24 @@ func (m *Mixer) receive(data []byte) {
 	m.parser.Feed(data, m.handleMessage)
 }
 
-// handleMessage decodes mute group messages: Note On on the mute group
-// channel with velocity 01-3F (off) or 40-7F (on). Velocity 00 and Note Off
+// handleMessage decodes mute messages: Note On on a mute group or channel
+// number with velocity 01-3F (off) or 40-7F (on). Velocity 00 and Note Off
 // are the "release" half of a mute message and carry no state.
 func (m *Mixer) handleMessage(msg midi.Message) {
 	if msg.Channel() != midiChannel || msg.Type() != midi.TypeNoteOn || msg.Data2 == 0 {
 		return
 	}
-	if msg.Data1 < muteGroupsStart || msg.Data1 >= muteGroupsStart+muteGroupCount {
+	var target mixer.Target
+	switch ch := msg.Data1; {
+	case ch >= muteGroupsStart && ch < muteGroupsStart+muteGroupCount:
+		target = mixer.Target{Kind: mixer.KindMuteGroup, Number: ch - muteGroupsStart}
+	case isChannel(ch):
+		target = mixer.Target{Kind: mixer.KindMuteChannel, Number: ch}
+	default:
 		return
 	}
-	update := mixer.Update{
-		Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: msg.Data1 - muteGroupsStart},
-		Muted:  msg.Data2 >= 0x40,
-	}
-	m.log.Debug("received mute group state", "group", update.Target.Number, "muted", update.Muted)
+	update := mixer.Update{Target: target, Muted: msg.Data2 >= 0x40}
+	m.log.Debug("received mute state", "kind", target.Kind, "target", target.Number, "muted", update.Muted)
 
 	m.handlerMu.RLock()
 	handler := m.handler
@@ -203,22 +236,23 @@ func (m *Mixer) handleMessage(msg midi.Message) {
 	}
 }
 
-func hasMuteGroup(targets []mixer.Target) bool {
+func hasMute(targets []mixer.Target) bool {
 	for _, target := range targets {
-		if target.Kind == mixer.KindMuteGroup {
+		if target.Kind == mixer.KindMuteGroup || target.Kind == mixer.KindMuteChannel {
 			return true
 		}
 	}
 	return false
 }
 
-func muteGroupMessage(group uint8, muted bool) []byte {
-	value := byte(muteOff)
+// muteMessage returns the mute message for channel number ch: Note On with
+// the mute velocity, then velocity 00.
+func muteMessage(ch uint8, muted bool) []byte {
+	velocity := byte(muteOff)
 	if muted {
-		value = muteOn
+		velocity = muteOn
 	}
-	channel := byte(muteGroupsStart) + group
-	return []byte{0x90, channel, 0x7F, 0x90, channel, value}
+	return []byte{0x90, ch, velocity, 0x90, ch, 0x00}
 }
 
 func delayValues(tempo time.Duration) (coarse, fine uint8) {

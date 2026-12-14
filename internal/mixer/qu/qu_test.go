@@ -33,7 +33,8 @@ func TestSetMutedGroup(t *testing.T) {
 	if err := m.SetMuted(context.Background(), mixer.Target{Kind: mixer.KindMuteGroup, Number: 2}, true); err != nil {
 		t.Fatalf("SetMuted() error = %v", err)
 	}
-	want := []byte{0x90, 0x52, 0x7F, 0x90, 0x52, 0x40}
+	// Qu MIDI Protocol V1.9: Note On velocity 7F (on) or 3F (off), then 00.
+	want := []byte{0x90, 0x52, 0x7F, 0x90, 0x52, 0x00}
 	if len(sender.messages) != 1 || !bytes.Equal(sender.messages[0], want) {
 		t.Fatalf("message = % X, want % X", sender.messages, want)
 	}
@@ -41,17 +42,48 @@ func TestSetMutedGroup(t *testing.T) {
 	if err := m.SetMuted(context.Background(), mixer.Target{Kind: mixer.KindMuteGroup, Number: 2}, false); err != nil {
 		t.Fatalf("SetMuted() error = %v", err)
 	}
-	want = []byte{0x90, 0x52, 0x7F, 0x90, 0x52, 0x10}
+	// Unmuting must not pass through "mute on" (velocity >= 40) first.
+	want = []byte{0x90, 0x52, 0x3F, 0x90, 0x52, 0x00}
 	if !bytes.Equal(sender.messages[1], want) {
 		t.Fatalf("message = % X, want % X", sender.messages[1], want)
 	}
+
+	if err := m.SetMuted(context.Background(), mixer.Target{Kind: mixer.KindMuteGroup, Number: 4}, true); err == nil {
+		t.Fatal("SetMuted(group 4) succeeded, want out of range")
+	}
 }
 
-func TestSetMutedChannelUnsupported(t *testing.T) {
-	m := newWithSender(&fakeSender{}, nil)
-	err := m.SetMuted(context.Background(), mixer.Target{Kind: mixer.KindMuteChannel, Number: 1}, true)
-	if !errors.Is(err, mixer.ErrUnsupported) {
-		t.Fatalf("error = %v, want ErrUnsupported", err)
+func TestSetMutedChannel(t *testing.T) {
+	sender := &fakeSender{}
+	m := newWithSender(sender, nil)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		ch    uint8
+		muted bool
+		want  []byte
+	}{
+		{0x20, true, []byte{0x90, 0x20, 0x7F, 0x90, 0x20, 0x00}},  // input 1
+		{0x3F, false, []byte{0x90, 0x3F, 0x3F, 0x90, 0x3F, 0x00}}, // input 32
+		{0x08, true, []byte{0x90, 0x08, 0x7F, 0x90, 0x08, 0x00}},  // FX return 1
+		{0x42, true, []byte{0x90, 0x42, 0x7F, 0x90, 0x42, 0x00}},  // ST3
+		{0x67, true, []byte{0x90, 0x67, 0x7F, 0x90, 0x67, 0x00}},  // main LR
+		{0x13, true, []byte{0x90, 0x13, 0x7F, 0x90, 0x13, 0x00}},  // DCA 4
+	} {
+		sender.messages = nil
+		if err := m.SetMuted(ctx, mixer.Target{Kind: mixer.KindMuteChannel, Number: tc.ch}, tc.muted); err != nil {
+			t.Fatalf("SetMuted(0x%02X) error = %v", tc.ch, err)
+		}
+		if len(sender.messages) != 1 || !bytes.Equal(sender.messages[0], tc.want) {
+			t.Errorf("SetMuted(0x%02X) = % X, want % X", tc.ch, sender.messages, tc.want)
+		}
+	}
+
+	// Gaps in the channel numbers and the mute groups are rejected.
+	for _, ch := range []uint8{0x04, 0x1F, 0x43, 0x50, 0x6E} {
+		if err := m.SetMuted(ctx, mixer.Target{Kind: mixer.KindMuteChannel, Number: ch}, true); err == nil {
+			t.Errorf("SetMuted(0x%02X) succeeded, want no such channel", ch)
+		}
 	}
 }
 
@@ -95,7 +127,7 @@ func TestDelayValues(t *testing.T) {
 	}
 }
 
-func TestReceiveMuteGroupUpdates(t *testing.T) {
+func TestReceiveMuteUpdates(t *testing.T) {
 	m := newWithSender(&fakeSender{}, nil)
 	var updates []mixer.Update
 	m.OnUpdate(func(u mixer.Update) { updates = append(updates, u) })
@@ -105,7 +137,9 @@ func TestReceiveMuteGroupUpdates(t *testing.T) {
 	m.receive([]byte{0x90, 0x50, 0x3F, 0x80, 0x50, 0x00}) // group 1 off, note off ignored
 	m.receive([]byte{0x90, 0x53})                         // fragmented, running status
 	m.receive([]byte{0x40, 0x53, 0x01})
-	m.receive([]byte{0x90, 0x20, 0x7F}) // input 1 mute: not tracked
+	m.receive([]byte{0x90, 0x20, 0x7F}) // input 1 mute on
+	m.receive([]byte{0x90, 0x67, 0x10}) // main LR mute off
+	m.receive([]byte{0x90, 0x04, 0x7F}) // no such channel
 	m.receive([]byte{0x91, 0x51, 0x7F}) // other MIDI channel
 	m.receive(getSystemState)           // sysex skipped
 
@@ -114,6 +148,8 @@ func TestReceiveMuteGroupUpdates(t *testing.T) {
 		{Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: 0}, Muted: false},
 		{Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: 3}, Muted: true},
 		{Target: mixer.Target{Kind: mixer.KindMuteGroup, Number: 3}, Muted: false},
+		{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 0x20}, Muted: true},
+		{Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: 0x67}, Muted: false},
 	}
 	if len(updates) != len(want) {
 		t.Fatalf("updates = %+v, want %+v", updates, want)
@@ -159,5 +195,16 @@ func TestQueryStateOncePerConnection(t *testing.T) {
 	_ = m.QueryState(context.Background(), groups)
 	if !m.needSync.Load() {
 		t.Fatal("a failed request must be retried")
+	}
+}
+
+func TestQueryStateForChannels(t *testing.T) {
+	sender := &fakeSender{}
+	m := newWithSender(sender, nil)
+	if err := m.QueryState(context.Background(), []mixer.Target{{Kind: mixer.KindMuteChannel, Number: 0x20}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.messages) != 1 || !bytes.Equal(sender.messages[0], getSystemState) {
+		t.Fatalf("messages = % X, want a system state request for channel mutes", sender.messages)
 	}
 }

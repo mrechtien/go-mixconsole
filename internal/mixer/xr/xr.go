@@ -34,9 +34,38 @@ const (
 	xremoteInterval = 8 * time.Second
 )
 
-// Mixer controls a Behringer X Air console over OSC. It reads mute group
-// states and the delay time of FX slots, both on request and through an
-// /xremote subscription.
+// channelAddresses maps mute_channel targets to the X Air's "on" switches
+// (1 = audible, 0 = muted). Targets follow the console's numbering, grouped
+// by tens: 1-16 inputs, 17 aux in, 21-24 FX returns, 31-34 FX sends, 41-46
+// buses, 50 main LR, 61-64 DCAs. Smaller models ignore missing channels.
+var channelAddresses = func() map[uint8]string {
+	addresses := map[uint8]string{17: "/rtn/aux/mix/on", 50: "/lr/mix/on"}
+	for n := uint8(1); n <= 16; n++ {
+		addresses[n] = fmt.Sprintf("/ch/%02d/mix/on", n)
+	}
+	for n := uint8(1); n <= 4; n++ {
+		addresses[20+n] = fmt.Sprintf("/rtn/%d/mix/on", n)
+		addresses[30+n] = fmt.Sprintf("/fxsend/%d/mix/on", n)
+		addresses[60+n] = fmt.Sprintf("/dca/%d/on", n)
+	}
+	for n := uint8(1); n <= 6; n++ {
+		addresses[40+n] = fmt.Sprintf("/bus/%d/mix/on", n)
+	}
+	return addresses
+}()
+
+// channelTargets is the inverse of channelAddresses.
+var channelTargets = func() map[string]uint8 {
+	targets := make(map[string]uint8, len(channelAddresses))
+	for target, address := range channelAddresses {
+		targets[address] = target
+	}
+	return targets
+}()
+
+// Mixer controls a Behringer X Air console over OSC. It reads mute group and
+// channel mute states and the delay time of FX slots, both on request and
+// through an /xremote subscription.
 type Mixer struct {
 	sender oscSender
 	log    *slog.Logger
@@ -93,7 +122,7 @@ func (m *Mixer) Name() string { return Name }
 
 // Capabilities reports supported features.
 func (m *Mixer) Capabilities() mixer.Capabilities {
-	return mixer.Capabilities{MuteGroup: true, TapDelay: true}
+	return mixer.Capabilities{MuteGroup: true, MuteChannel: true, TapDelay: true}
 }
 
 // TapDelayLimits returns the supported tap tempo range.
@@ -105,17 +134,30 @@ func (m *Mixer) TapDelayLimits() mixer.TapDelayLimits {
 	}
 }
 
-// SetMuted sets a mute group. Mute channels are not supported by XR.
+// SetMuted sets a mute group or a channel mute.
 func (m *Mixer) SetMuted(ctx context.Context, target mixer.Target, muted bool) error {
-	if target.Kind != mixer.KindMuteGroup {
+	switch target.Kind {
+	case mixer.KindMuteGroup:
+		value := int32(0)
+		if muted {
+			value = 1
+		}
+		m.log.Debug("set mute group", "group", target.Number, "muted", muted)
+		return m.sender.Send(ctx, osc.NewMessage(muteGroupAddress(target.Number), value))
+	case mixer.KindMuteChannel:
+		address, ok := channelAddresses[target.Number]
+		if !ok {
+			return fmt.Errorf("channel %d has no mute on X Air", target.Number)
+		}
+		on := int32(1) // "on" is the opposite of muted
+		if muted {
+			on = 0
+		}
+		m.log.Debug("set mute", "channel", target.Number, "address", address, "muted", muted)
+		return m.sender.Send(ctx, osc.NewMessage(address, on))
+	default:
 		return mixer.ErrUnsupported
 	}
-	value := int32(0)
-	if muted {
-		value = 1
-	}
-	m.log.Debug("set mute group", "group", target.Number, "muted", muted)
-	return m.sender.Send(ctx, osc.NewMessage(muteGroupAddress(target.Number), value))
 }
 
 // SetTapTempo sends the normalized delay time to an FX slot.
@@ -149,15 +191,20 @@ func (m *Mixer) OnUpdate(fn mixer.UpdateFunc) {
 	}
 }
 
-// QueryState requests mute group states and FX delay times. An OSC message
-// without arguments makes the X Air reply with the current value. Mute
-// channels are not supported and skipped.
+// QueryState requests mute group and channel mute states and FX delay times.
+// An OSC message without arguments makes the X Air reply with the current
+// value.
 func (m *Mixer) QueryState(ctx context.Context, targets []mixer.Target) error {
 	for _, target := range targets {
 		var address string
 		switch target.Kind {
 		case mixer.KindMuteGroup:
 			address = muteGroupAddress(target.Number)
+		case mixer.KindMuteChannel:
+			var ok bool
+			if address, ok = channelAddresses[target.Number]; !ok {
+				continue
+			}
 		case mixer.KindTapDelay:
 			address = delayAddress(target.Number)
 		default:
@@ -237,10 +284,21 @@ func (m *Mixer) receive(msg *osc.Message) {
 	}
 }
 
-// decodeUpdate converts /config/mute/N and /fx/N/par/01 messages.
+// decodeUpdate converts /config/mute/N, channel "on" switches and
+// /fx/N/par/01 messages.
 func decodeUpdate(msg *osc.Message) (mixer.Update, bool) {
 	if len(msg.Arguments) != 1 {
 		return mixer.Update{}, false
+	}
+	if target, ok := channelTargets[msg.Address]; ok {
+		on, isNumber := numericArg(msg.Arguments[0])
+		if !isNumber {
+			return mixer.Update{}, false
+		}
+		return mixer.Update{
+			Target: mixer.Target{Kind: mixer.KindMuteChannel, Number: target},
+			Muted:  on == 0,
+		}, true
 	}
 	parts := strings.Split(strings.TrimPrefix(msg.Address, "/"), "/")
 	switch {
